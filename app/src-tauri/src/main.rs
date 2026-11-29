@@ -17,7 +17,7 @@ fn main() {
     // still honoured.
     #[cfg(debug_assertions)]
     if std::env::var_os("KIBANN_SOCKET")
-        .is_some_and(|s| std::path::Path::new(&s) == proto::paths::default_socket(false))
+        .is_some_and(|s| std::path::Path::new(&s) == sys::paths::default_socket(false))
     {
         // SAFETY: no other threads have started yet.
         unsafe { std::env::remove_var("KIBANN_SOCKET") };

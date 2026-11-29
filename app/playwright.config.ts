@@ -24,7 +24,7 @@ export default defineConfig({
         use: { ...device, deviceScaleFactor: dpr, viewport: { width: 1280, height: 800 } },
       })),
     ),
-    // The built pages under the release CSP (vite.config.ts): the suite's
+    // The built pages under the release CSP (dev/vite-plugins.ts): the suite's
     // behaviour, with every violation failing the run (csp-teardown.ts).
     // Dev serves CSS as <style> elements, which that CSP would block.
     {

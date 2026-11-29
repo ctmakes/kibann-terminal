@@ -331,51 +331,29 @@ mod term {
 
     /// The terminal in raw mode on the alternate screen, until dropped.
     struct Screen {
-        saved: libc::termios,
+        _raw: sys::tty::Raw,
     }
 
     impl Screen {
         fn enter() -> io::Result<Self> {
-            // SAFETY: tcgetattr/tcsetattr on stdin with a zeroed termios
-            // that tcgetattr fills.
-            unsafe {
-                let mut t: libc::termios = std::mem::zeroed();
-                if libc::tcgetattr(0, &mut t) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                let saved = t;
-                libc::cfmakeraw(&mut t);
-                if libc::tcsetattr(0, libc::TCSANOW, &t) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                // Alternate screen, cursor hidden, no autowrap.
-                print!("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J");
-                io::stdout().flush()?;
-                Ok(Self { saved })
-            }
+            let raw = sys::tty::Raw::enable()?;
+            // Alternate screen, cursor hidden, no autowrap.
+            print!("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J");
+            io::stdout().flush()?;
+            Ok(Self { _raw: raw })
         }
 
+        /// `(rows, cols)`.
         fn size() -> (usize, usize) {
-            // SAFETY: TIOCGWINSZ fills a winsize.
-            unsafe {
-                let mut w: libc::winsize = std::mem::zeroed();
-                if libc::ioctl(1, libc::TIOCGWINSZ, &mut w) == 0 && w.ws_row > 0 {
-                    (w.ws_row as usize, w.ws_col as usize)
-                } else {
-                    (24, 80)
-                }
-            }
+            sys::tty::size().map_or((24, 80), |(c, r)| (r as usize, c as usize))
         }
     }
 
     impl Drop for Screen {
         fn drop(&mut self) {
+            // Before the raw mode goes (the field drops after this).
             print!("\x1b[?7h\x1b[?25h\x1b[?1049l");
             let _ = io::stdout().flush();
-            // SAFETY: restoring the attributes tcgetattr gave.
-            unsafe {
-                libc::tcsetattr(0, libc::TCSANOW, &self.saved);
-            }
         }
     }
 

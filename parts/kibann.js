@@ -14,6 +14,7 @@
   let readyResolve;
   const ready = new Promise((r) => (readyResolve = r));
   let focusable = false;
+  const RANK = { blocked: 0, done: 1, working: 2, idle: 3 };
 
   const send = (msg, transfer) => host.postMessage({ kibann: 1, ...msg }, "*", transfer || []);
   const emit = (type, value) => {
@@ -119,6 +120,18 @@
     /** Show a short notice in the window's corner. */
     notify(text) {
       return call("run", { action: "notify", args: { text: String(text) } });
+    },
+
+    /** How urgent a pane's agent state is, to sort by: blocked 0, done 1,
+     * working 2, idle 3, and 4 without an agent. */
+    rank(state) {
+      return RANK[state] ?? 4;
+    },
+
+    /** What a pane is called: its agent and title ("Claude Code · fix"),
+     * else its title. */
+    label(pane) {
+      return pane.agent ? `${pane.agent} · ${pane.title}` : pane.title || "shell";
     },
   };
 

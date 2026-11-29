@@ -2,7 +2,7 @@
 // until the app says which screen the config names. A test keeps the two
 // the same.
 
-import type { ScreenNow } from "../proto";
+import type { ScreenNow } from "../proto/generated/ScreenNow";
 
 export const DEFAULT_SCREEN: ScreenNow = {
   name: "default",

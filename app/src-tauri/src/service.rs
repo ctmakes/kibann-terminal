@@ -19,7 +19,8 @@ use std::io;
 
 use client::{Client, ClientEvent, Fit, Hello};
 use tauri::AppHandle;
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+use crate::ask::{AskKind, ask};
 
 /// What [`connect`] found.
 pub enum Connected {
@@ -27,10 +28,10 @@ pub enum Connected {
     Ready(Client),
     /// Another build's, with programs running in it (so it wasn't replaced
     /// on its own). It works; the update's terminal changes wait.
-    Older(Client, Option<Vec<String>>),
+    Older(Client, Vec<String>),
     /// Another protocol's, with programs running in it: unusable until
     /// it's replaced.
-    Unusable(Option<Vec<String>>),
+    Unusable(Vec<String>),
 }
 
 /// What to do with a service, from how it [`Fit`]s.
@@ -65,7 +66,7 @@ where
     F: FnMut(ClientEvent<'_>) + Send + 'static,
 {
     let dev = cfg!(debug_assertions);
-    let socket = proto::paths::socket_path(dev);
+    let socket = sys::paths::socket_path(dev);
     let command = vec![std::env::current_exe()?.into_os_string(), "--daemon".into()];
     let restores = files::config::read_settings().0.restore_layout;
     let mut replaced = false;
@@ -97,7 +98,7 @@ where
 
 /// Replace the running service, then start the app again on the new one.
 fn replace_and_restart(app: &AppHandle) {
-    let socket = proto::paths::socket_path(cfg!(debug_assertions));
+    let socket = sys::paths::socket_path(cfg!(debug_assertions));
     if let Ok(old) = Client::connect(&socket, |_| {})
         && let Err(e) = old.stop(&socket)
     {
@@ -107,13 +108,14 @@ fn replace_and_restart(app: &AppHandle) {
 }
 
 /// "Restarting ends what runs in them (claude and vim)".
-fn what_ends(busy: &Option<Vec<String>>) -> String {
-    match busy {
-        Some(b) if !b.is_empty() => format!(
+fn what_ends(busy: &[String]) -> String {
+    if busy.is_empty() {
+        "Restarting ends the open terminals".to_owned()
+    } else {
+        format!(
             "Restarting ends what runs in them ({})",
-            client::list_programs(b)
-        ),
-        _ => "Restarting ends the open terminals".to_owned(),
+            client::list_programs(busy)
+        )
     }
 }
 
@@ -127,68 +129,63 @@ fn after_restart() -> &'static str {
 
 /// The service from an earlier version still runs programs in its shells:
 /// ask before replacing it, which ends them.
-pub fn offer_update_restart(app: &AppHandle, busy: &Option<Vec<String>>) {
-    let handle = app.clone();
-    app.dialog()
-        .message(format!(
+pub fn offer_update_restart(app: &AppHandle, busy: &[String]) {
+    ask(
+        app,
+        AskKind::Info,
+        "Restart the terminal service?",
+        format!(
             "This update changes how the terminal behaves, but the terminal service \
              from the earlier version is still running your shells.\n\n\
              {}; {}. Until then the earlier behaviour stays. \
              Next time every shell is at its prompt, the restart happens on its own.",
             what_ends(busy),
             after_restart()
-        ))
-        .title("Restart the terminal service?")
-        .kind(MessageDialogKind::Info)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Restart Now".into(),
-            "Later".into(),
-        ))
-        .show(move |restart| {
+        ),
+        ("Restart Now", Some("Later")),
+        |app, restart| {
             if restart {
-                replace_and_restart(&handle);
+                replace_and_restart(app);
             }
-        });
+        },
+    );
 }
 
 /// The running service is from a version this one can't talk to: restart
 /// it, or quit and leave it running.
-pub fn offer_restart(app: &AppHandle, busy: &Option<Vec<String>>) {
-    let handle = app.clone();
-    app.dialog()
-        .message(format!(
+pub fn offer_restart(app: &AppHandle, busy: &[String]) {
+    ask(
+        app,
+        AskKind::Warning,
+        "Restart the terminal service?",
+        format!(
             "The terminal service from another version of Kibann Terminal is running \
              your shells, and this version can't show them.\n\n\
              {}; {}. Quitting leaves them running.",
             what_ends(busy),
             after_restart()
-        ))
-        .title("Restart the terminal service?")
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Restart Service".into(),
-            "Quit".into(),
-        ))
-        .show(move |restart| {
+        ),
+        ("Restart Service", Some("Quit")),
+        |app, restart| {
             if restart {
-                replace_and_restart(&handle);
+                replace_and_restart(app);
             } else {
-                handle.exit(0);
+                app.exit(0);
             }
-        });
+        },
+    );
 }
 
 /// The service couldn't be reached or started.
 pub fn no_service(app: &AppHandle, e: &io::Error) {
-    let handle = app.clone();
-    app.dialog()
-        .message(format!(
-            "Kibann Terminal couldn't start its terminal service: {e}"
-        ))
-        .title("No terminal service")
-        .kind(MessageDialogKind::Error)
-        .buttons(MessageDialogButtons::OkCustom("Quit".into()))
-        .show(move |_| handle.exit(1));
+    ask(
+        app,
+        AskKind::Error,
+        "No terminal service",
+        format!("Kibann Terminal couldn't start its terminal service: {e}"),
+        ("Quit", None),
+        |app, _| app.exit(1),
+    );
 }
 
 #[cfg(test)]

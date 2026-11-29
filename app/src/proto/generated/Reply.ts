@@ -9,9 +9,8 @@ export type Reply = { "t": "hello", version: number, build: string,
 /**
  * What runs in the panes besides their shells: one program name for
  * each pane not at its prompt. Ending the daemon would end them.
- * `None` from a daemon that doesn't say (before protocol 9).
  */
-busy: Array<string> | null, } | { "t": "layout", layout: Layout, } | { "t": "acted", pane: number | null, tab: number | null, } | { "t": "panes", panes: Array<PaneInfo>, } | { "t": "text", text: string, } | { "t": "status", 
+busy: Array<string>, } | { "t": "layout", layout: Layout, } | { "t": "acted", pane: number | null, tab: number | null, } | { "t": "panes", panes: Array<PaneInfo>, } | { "t": "text", text: string, } | { "t": "status", 
 /**
  * The program exited (the pane is gone), with its code if known.
  */

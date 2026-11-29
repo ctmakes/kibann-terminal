@@ -1,0 +1,11 @@
+/* Agent dots, and the pulse for working ones. Bundled, not a <style> made
+   at run time (the release build's CSP blocks those). A dot shows while
+   it has a state (`hidden` otherwise), in that state's color. */
+.agent-dot { display: block; width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; pointer-events: none; }
+.agent-dot[data-state="working"] { background: var(--k-working, #3fb950); }
+.agent-dot[data-state="blocked"] { background: var(--k-blocked, #e3a008); }
+.agent-dot[data-state="done"] { background: var(--k-done, #58a6ff); }
+@keyframes kibann-pulse { 0%, 100% { opacity: 1 } 50% { opacity: 0.35 } }
+.agent-dot[data-state="working"] { animation: kibann-pulse 1.6s ease-in-out infinite }
+.kibann-hidden .agent-dot { animation-play-state: paused }
+@media (prefers-reduced-motion: reduce) { .agent-dot { animation: none !important } }

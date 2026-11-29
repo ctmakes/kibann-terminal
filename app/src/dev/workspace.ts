@@ -6,18 +6,21 @@
 // from, as the daemon would have it), links=1 (each pane shows a link the
 // fake backend reports on hover).
 
-import "@fontsource/jetbrains-mono/400.css";
-import type { InputEvent } from "../proto";
-import { ReplayTransport } from "../transport/replay";
-import { FakeBackend } from "../workspace/backend";
-import { Workspace } from "../workspace/workspace";
-import { KIBANN_DARK, type ThemeApi } from "../workspace/theme";
-import type { WorkspaceApi } from "../workspace/workspaces";
-import type { Settings, Theme } from "../proto";
-import type { ConfigInfo, SettingsApi, UpdateStatus } from "../workspace/settings";
+import { KIBANN_DARK } from "../chrome/theme";
+import { Workspace } from "../chrome/workspace";
+import type { Host, ScreenApi, SettingsApi, ThemeApi, WorkspaceApi } from "../host";
+import type { Ask } from "../proto/generated/Ask";
+import type { ConfigInfo } from "../proto/generated/ConfigInfo";
+import type { InputEvent } from "../proto/generated/InputEvent";
+import type { Screen } from "../proto/generated/Screen";
+import type { ScreenNode } from "../proto/generated/ScreenNode";
+import type { ScreenNow } from "../proto/generated/ScreenNow";
+import type { Settings } from "../proto/generated/Settings";
+import type { Theme } from "../proto/generated/Theme";
+import type { UpdateStatus } from "../proto/generated/UpdateStatus";
+import { FakeBackend } from "./fake-backend";
+import { FakeSession } from "./fake-session";
 import { Screen as FakeScreen } from "./screen";
-import type { ScreenApi } from "../screen/picker";
-import type { Screen, ScreenNode, ScreenNow } from "../proto";
 
 const params = Object.fromEntries(new URLSearchParams(location.search));
 const root = document.getElementById("ws")!;
@@ -25,7 +28,7 @@ if (params.w) root.style.setProperty("--w", `${params.w}px`);
 if (params.h) root.style.setProperty("--h", `${params.h}px`);
 
 const backend = new FakeBackend(params.saved ? JSON.parse(params.saved) : undefined);
-const transports: ReplayTransport[] = [];
+const transports: FakeSession[] = [];
 /** Input per transport number, in order. */
 const inputs: Array<{ n: number; e: InputEvent }> = [];
 let titles: string[] = [];
@@ -33,9 +36,9 @@ let quit = false;
 /** Targets opened with Cmd+click. */
 const opened: string[] = [];
 
-function transport(n: number): ReplayTransport {
+function transport(n: number): FakeSession {
   const from = backend.origin.get(n) ?? 0;
-  const t = new ReplayTransport({
+  const t = new FakeSession({
     build: (cols, rows) => {
       const s = new FakeScreen(cols, rows);
       s.write(0, 0, `pane ${n}${from ? ` from ${from}` : ""}`);
@@ -82,7 +85,7 @@ let showing = kept;
 const previews: Array<string | null> = [];
 const themes: ThemeApi = {
   list: async () =>
-    Object.entries(THEMES).map(([name, t]) => ({ name, dark: name !== "Kibann Light" && name !== "Solarized Light" })),
+    Object.keys(THEMES).map((name) => ({ name, dark: name !== "Kibann Light" && name !== "Solarized Light" })),
   preview: async (name) => {
     previews.push(name);
     showing = name ?? kept;
@@ -194,7 +197,7 @@ const workspacesApi: WorkspaceApi = {
 };
 
 // Screens: the repo's (and the e2e tests' fixtures), served by the Vite
-// plugin in vite.config.ts as the app's kpart:// serves them. `screen=NAME`
+// plugin in dev/vite-plugins.ts as the app's kpart:// serves them. `screen=NAME`
 // starts with one; `deny=1` gives parts none of their permissions.
 let screenName = params.screen ?? "default";
 /** Programs parts ran, as "part: program args". */
@@ -252,36 +255,45 @@ const screensApi: ScreenApi = {
   },
 };
 
-const ws = new Workspace(root, {
-  settings: settingsApi,
-  themes,
-  workspaces: workspacesApi,
-  screens: screensApi,
-  firstRunHint: params.hint === "1",
-  backend,
-  transport,
-  platform: params.platform === "mac" || params.platform === "other" ? params.platform : undefined,
-  view: { dpr: params.dpr ? Number(params.dpr) : undefined, onOpenLink: (t) => opened.push(t) },
-  onTitle: (t) => titles.push(t),
-  onEmpty: () => (quit = true),
-  onBlocked: (n) => (badge = n),
-  onDiff: (p) => diffs.push(p.id),
-  onNotify: (n) => notes.push(n),
-  windowFocused: () => windowFocused,
-});
 /** System notifications asked for, and whether the window "has focus". */
 const notes: Array<{ pane: number; title: string; body: string }> = [];
 let windowFocused = true;
+let badge = 0;
+/** Panes whose diff was asked for. */
+const diffs: number[] = [];
+
+// The app, as far as the window can tell: the fake backend for the daemon,
+// and records of what the window asked of the app.
+const host: Host = {
+  act: (a) => backend.act(a),
+  looking: (pane) => backend.looking(pane),
+  transport,
+  themes,
+  settings: settingsApi,
+  workspaces: workspacesApi,
+  screens: screensApi,
+  setTitle: (t) => void titles.push(t),
+  empty: () => void (quit = true),
+  setBadge: (n) => void (badge = n),
+  notify: (n) => void notes.push(n),
+  windowFocused: () => windowFocused,
+  setMenuKeys: () => {},
+  openLink: (t) => void opened.push(t),
+  openDiff: (pane) => void diffs.push(pane),
+};
+
+const ws = new Workspace(root, host, {
+  firstRunHint: params.hint === "1",
+  platform: params.platform === "mac" || params.platform === "other" ? params.platform : undefined,
+  view: { dpr: params.dpr ? Number(params.dpr) : undefined },
+});
 // The app sends the file's settings at start; here only Settings needs them.
-ws.settings?.setSettings(current);
+ws.settings.setSettings(current);
 backend.onLayout = (l) => ws.apply(l);
 backend.onStatus = (m) => ws.setStatus(m);
 backend.onGit = (m) => ws.setGit(m);
 // The daemon sends its status map right after the first layout.
 ws.setStatus({});
-let badge = 0;
-/** Panes whose diff was asked for. */
-const diffs: number[] = [];
 // `saved`: a layout from `__ws.snapshot()`, as if the daemon kept it.
 if (params.saved) ws.apply(backend.layout);
 else void backend.act({ t: "new_tab", focus: true });
@@ -304,10 +316,18 @@ const api = {
     return badge;
   },
   diffs,
+  /** What the window told the daemon the user looks at, in order. */
+  lookingCalls: backend.lookingCalls,
   previews,
   notes,
   /** What the workspace picker asked the app for. */
   workspaceCalls,
+  /** The app's questions as the page answered them, as [id, yes]. */
+  answers: [] as Array<[number, boolean]>,
+  /** A question from the app (ask.rs). */
+  ask(q: Ask) {
+    ws.ask(q, (yes) => void api.answers.push([q.id, yes]));
+  },
   /** A notice with a button (as "update ready"); `clicked` counts uses. */
   clicked: 0,
   noticeWithButton(text: string, label: string) {
@@ -357,7 +377,7 @@ const api = {
   shortcuts() {
     const el = document.querySelector<HTMLElement>(".shortcut-sheet")!;
     return {
-      visible: el.style.display !== "none",
+      visible: !el.hidden,
       rows: [...el.querySelectorAll(".shortcut-row")].map(
         (r) => `${r.querySelector("span")!.textContent}: ${[...r.querySelectorAll("kbd")].map((k) => k.textContent).join(" | ")}`,
       ),
@@ -388,7 +408,7 @@ const api = {
       panes: Object.fromEntries(
         [...ws.panes.values()].map((p) => [p.id, [...p.header.el.querySelectorAll(".pane-place > span")].map((s) => s.textContent).join(" ")]),
       ),
-      tabs: ws.tabs.map((t) => t.button.el.title),
+      tabs: ws.tabs.map((t) => ws.tabBar.buttons.get(t.id)!.el.title),
     };
   },
   /** Which dots show: per pane, and per tab in bar order. */
@@ -396,13 +416,13 @@ const api = {
     const pick = (el: Element | null) => (el as HTMLElement | null)?.dataset.state ?? null;
     return {
       panes: Object.fromEntries([...ws.panes.values()].map((p) => [p.id, pick(p.dot)])),
-      tabs: ws.tabs.map((t) => pick(t.button.dot)),
+      tabs: ws.tabs.map((t) => pick(ws.tabBar.buttons.get(t.id)!.dot)),
     };
   },
   /** Pane ids of the active tab in reading order, with the focused one. */
   state() {
     const tab = ws.active!;
-    const els = [...tab.el.querySelectorAll<HTMLElement>(".pane")].filter((e) => e.style.display !== "none");
+    const els = [...tab.el.querySelectorAll<HTMLElement>(".pane")].filter((e) => !e.hidden);
     return {
       tabs: ws.tabs.length,
       active: ws.tabs.indexOf(tab),
@@ -427,4 +447,11 @@ const api = {
     return [...ws.panes.values()].every((p) => p.view !== null);
   },
 };
-(window as any).__ws = api;
+/** What the specs drive (e2e/ws.ts). */
+export type Harness = typeof api;
+declare global {
+  interface Window {
+    __ws: Harness;
+  }
+}
+window.__ws = api;

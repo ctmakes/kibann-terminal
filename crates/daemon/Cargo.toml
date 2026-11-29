@@ -10,18 +10,12 @@ name = "kibannd"
 path = "src/bin/kibannd.rs"
 
 [dependencies]
-agent = { path = "../agent" }
 proto = { path = "../proto" }
-client = { path = "../client" }
-endpoint = { path = "../endpoint" }
+sys = { path = "../sys" }
 term = { path = "../term" }
 git = { path = "../git" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[build-dependencies]
-sha2 = "0.10"
-toml = "1"
+[dev-dependencies]
+client = { path = "../client" }

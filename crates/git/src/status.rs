@@ -2,7 +2,7 @@
 
 /// What one status run says.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Status {
+pub(crate) struct Status {
     /// HEAD's commit (`(initial)` before the first commit).
     pub oid: String,
     /// The branch, unless detached.
@@ -13,12 +13,15 @@ pub struct Status {
     pub behind: u32,
     pub changed: u32,
     pub conflicts: u32,
+    /// Ignored paths (with `--ignored=matching`), relative to the root;
+    /// a directory ignored as a whole is one, ending in `/`.
+    pub ignored: Vec<String>,
 }
 
 /// Records are NUL-terminated. Headers start with `# `; entries with `1`
 /// (changed), `2` (renamed or copied: the original path follows as its own
 /// record), `u` (unmerged), `?` (untracked) or `!` (ignored, not counted).
-pub fn parse_status(out: &[u8]) -> Status {
+pub(crate) fn parse_status(out: &[u8]) -> Status {
     let mut s = Status::default();
     let mut records = out.split(|&b| b == 0).filter(|r| !r.is_empty());
     while let Some(r) = records.next() {
@@ -53,6 +56,9 @@ pub fn parse_status(out: &[u8]) -> Status {
                 s.changed += 1;
                 s.conflicts += 1;
             }
+            b'!' => s
+                .ignored
+                .push(String::from_utf8_lossy(&r[2.min(r.len())..]).into_owned()),
             _ => {}
         }
     }
@@ -99,10 +105,12 @@ mod tests {
             "u UU N... 100644 100644 100644 100644 a b c conflict.rs",
             "? untracked\nwith newline.txt",
             "! ignored.log",
+            "! target/",
         ]));
         assert_eq!(s.oid, "(initial)");
         assert_eq!(s.upstream, None);
         assert_eq!((s.changed, s.conflicts), (6, 1));
+        assert_eq!(s.ignored, ["ignored.log", "target/"]);
     }
 
     #[test]

@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use proto::git::PaneDir;
 use proto::layout::{Action, Layout, PaneId, TabId};
 use proto::status::PaneStatus;
-use proto::wire::{ClientMsg, PROTOCOL_VERSION, RawServerMsg, Reply, ReqId, ServerMsg, write_msg};
+use proto::wire::{
+    ClientMsg, PROTOCOL_VERSION, PaneInfo, RawServerMsg, Reply, ReqId, ServerMsg, write_msg,
+};
 
 /// How long a request may take. Spawning looks up a directory, which can
 /// take up to half a second on a busy session.
@@ -24,8 +26,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Something the daemon sent that isn't a reply.
 #[derive(Debug)]
 pub enum ClientEvent<'a> {
-    /// A frame for `session`, as JSON (a [`proto::Frame`]).
-    Frame { session: PaneId, json: &'a str },
+    /// A frame for `pane`, as JSON (a [`proto::Frame`]).
+    Frame { pane: PaneId, json: &'a str },
     /// The layout changed (after [`Client::watch`]).
     Layout(Layout),
     /// Every pane with an agent, whenever one changes (after
@@ -59,7 +61,7 @@ impl Drop for Client {
 
 impl Client {
     /// A client over any pair of streams; `on_event` runs on the reader thread.
-    pub fn new(
+    fn new(
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,
         mut on_event: impl FnMut(ClientEvent<'_>) + Send + 'static,
@@ -83,8 +85,8 @@ impl Client {
                                     let _ = tx.send(reply);
                                 }
                             }
-                            ServerMsg::Frame { session, frame } => on_event(ClientEvent::Frame {
-                                session,
+                            ServerMsg::Frame { pane, frame } => on_event(ClientEvent::Frame {
+                                pane,
                                 json: frame.get(),
                             }),
                             ServerMsg::Layout { layout } => on_event(ClientEvent::Layout(layout)),
@@ -103,13 +105,6 @@ impl Client {
             next_req: AtomicU32::new(0),
             hangup: None,
         })
-    }
-
-    /// Run `f` when the client is dropped (and the connection closes):
-    /// what keeps the other end alive, or shuts it down.
-    pub fn on_drop(mut self, f: impl Fn() + Send + Sync + 'static) -> Self {
-        self.hangup = Some(Box::new(f));
-        self
     }
 
     pub fn send(&self, msg: &ClientMsg) -> io::Result<()> {
@@ -170,6 +165,14 @@ impl Client {
         self.send(&ClientMsg::Looking { pane })
     }
 
+    /// Every pane: where it is and what runs in it.
+    pub fn panes(&self) -> io::Result<Vec<PaneInfo>> {
+        match self.request(|req| ClientMsg::Panes { req })? {
+            Reply::Panes { panes } => Ok(panes),
+            other => Err(unexpected(other)),
+        }
+    }
+
     pub fn layout(&self) -> io::Result<Layout> {
         match self.request(|req| ClientMsg::GetLayout { req })? {
             Reply::Layout { layout } => Ok(layout),
@@ -209,9 +212,8 @@ pub struct Hello {
     pub version: u32,
     /// Its fingerprint (`daemon::BUILD` where it was built).
     pub build: String,
-    /// What runs in its panes besides their shells, one name a pane
-    /// (`None`: a daemon too old to say).
-    pub busy: Option<Vec<String>>,
+    /// What runs in its panes besides their shells, one name a pane.
+    pub busy: Vec<String>,
 }
 
 /// How a running daemon compares with the one this program comes with.
@@ -241,7 +243,7 @@ impl Hello {
 
     /// Ending it ends no program: every shell is at its prompt.
     pub fn idle(&self) -> bool {
-        self.busy.as_ref().is_some_and(|b| b.is_empty())
+        self.busy.is_empty()
     }
 }
 
@@ -266,7 +268,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a daemon may take to end its sessions and exit.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub use endpoint::lock_held;
+pub use sys::endpoint::lock_held;
 
 /// Wait until no daemon holds `socket`'s lock.
 fn wait_for_exit(socket: &Path, timeout: Duration) -> io::Result<()> {
@@ -286,7 +288,7 @@ fn wait_for_exit(socket: &Path, timeout: Duration) -> io::Result<()> {
 impl Client {
     /// A client over `conn` that hangs it up when dropped.
     fn over(
-        conn: endpoint::Conn,
+        conn: sys::endpoint::Conn,
         on_event: impl FnMut(ClientEvent<'_>) + Send + 'static,
     ) -> io::Result<Self> {
         let mut c = Client::new(conn.reader, conn.writer, on_event)?;
@@ -299,7 +301,7 @@ impl Client {
         socket: &Path,
         on_event: impl FnMut(ClientEvent<'_>) + Send + 'static,
     ) -> io::Result<Self> {
-        Self::over(endpoint::connect(socket)?, on_event)
+        Self::over(sys::endpoint::connect(socket)?, on_event)
     }
 
     /// Connect, starting the daemon with `command` (program and
@@ -312,7 +314,7 @@ impl Client {
         command: &[OsString],
         on_event: impl FnMut(ClientEvent<'_>) + Send + 'static,
     ) -> io::Result<Self> {
-        if let Ok(c) = endpoint::connect(socket) {
+        if let Ok(c) = sys::endpoint::connect(socket) {
             return Self::over(c, on_event);
         }
         // One that's ending still holds the lock, and a new one would
@@ -321,7 +323,7 @@ impl Client {
         start_daemon(socket, command)?;
         let deadline = Instant::now() + START_TIMEOUT;
         loop {
-            match endpoint::connect(socket) {
+            match sys::endpoint::connect(socket) {
                 Ok(c) => return Self::over(c, on_event),
                 Err(e) if Instant::now() >= deadline => return Err(e),
                 Err(_) => thread::sleep(Duration::from_millis(20)),
@@ -341,7 +343,7 @@ impl Client {
 /// Start `command` as the daemon for `socket`, on its own (closing the
 /// app, or its terminal, doesn't end it), with output going to a log file
 /// beside the socket.
-pub fn start_daemon(socket: &Path, command: &[OsString]) -> io::Result<()> {
+fn start_daemon(socket: &Path, command: &[OsString]) -> io::Result<()> {
     use std::process::{Command, Stdio};
 
     let (exe, args) = command
@@ -350,10 +352,7 @@ pub fn start_daemon(socket: &Path, command: &[OsString]) -> io::Result<()> {
     let dir = socket
         .parent()
         .ok_or_else(|| io::Error::other("socket path has no directory"))?;
-    #[cfg(unix)]
-    proto::paths::prepare_dir(dir)?;
-    #[cfg(not(unix))]
-    std::fs::create_dir_all(dir)?;
+    sys::paths::prepare_dir(dir)?;
     let mut log_path = socket.as_os_str().to_owned();
     log_path.push(".log");
     let log = std::fs::File::options()
@@ -369,39 +368,12 @@ pub fn start_daemon(socket: &Path, command: &[OsString]) -> io::Result<()> {
         .stderr(log)
         // Don't keep the app's directory busy.
         .current_dir(dir);
-    detach(&mut cmd)?;
+    sys::spawn::detach(&mut cmd);
     let mut child = cmd.spawn()?;
     // Reap it when it exits, so it doesn't linger as a zombie while the
     // app runs.
     thread::spawn(move || {
         let _ = child.wait();
     });
-    Ok(())
-}
-
-/// In a session of its own, so no terminal's hang-up signals reach it.
-#[cfg(unix)]
-fn detach(cmd: &mut std::process::Command) -> io::Result<()> {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: setsid is async-signal-safe.
-    unsafe {
-        cmd.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    Ok(())
-}
-
-/// With no console (closing the starter's doesn't end it) and out of the
-/// starter's Ctrl+C group.
-#[cfg(windows)]
-fn detach(cmd: &mut std::process::Command) -> io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     Ok(())
 }

@@ -66,8 +66,20 @@ workspaces` is its guide. To change what the whole window looks like (a
 dashboard of agents, a different layout, a custom panel), use `kibann
 screen`; `kibann skill show screens` is its guide.
 
-Errors are JSON on stderr with exit code 1 (`timeout`, `not_found`,
-`not_running`, ...); a bad command line exits 2.
+Errors are JSON on stderr, `{"error":{"code","message"}}`, with exit code 1;
+a bad command line prints usage and exits 2. The codes:
+
+- `not_running`: Kibann isn't open; `version`: it's another version (open
+  Kibann to restart it); `daemon`: talking to it failed
+- `no_pane`: not in a Kibann pane (`--current`, or no P); `not_found`: no
+  such pane, directory, workspace or screen
+- `timeout`: `--timeout` passed; `ended`: the pane's shell exited first
+- `stale`: a report with a higher `--seq` came first
+- `untrusted`: the workspace runs commands the user hasn't agreed to (ask,
+  then `--yes`); `declined`: the user said no
+- `exists`: the file is there (`--force` replaces it); `invalid`: not
+  something that can be done as asked, or a file with problems
+- `no_repo`, `failed`, `unsupported`, `open`, `no_home`, `no_cwd`, `other`
 
 ## Patterns
 

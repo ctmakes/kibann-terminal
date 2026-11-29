@@ -148,6 +148,13 @@ interface Kibann {
   };
 
   notify(text: string): Promise<unknown>;
+
+  /** How urgent an agent state is, to sort by: blocked 0, done 1, working
+   * 2, idle 3, and 4 without an agent (null). */
+  rank(state: AgentState | null): number;
+  /** What a pane is called: its agent and title ("Claude Code · fix"),
+   * else its title. */
+  label(pane: KibannPane): string;
 }
 
 declare const kibann: Kibann;

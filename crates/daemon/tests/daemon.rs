@@ -69,8 +69,8 @@ fn events() -> (impl FnMut(ClientEvent<'_>) + Send + 'static, Receiver<Ev>) {
     let (tx, rx) = channel();
     let f = move |e: ClientEvent<'_>| {
         let _ = tx.send(match e {
-            ClientEvent::Frame { session, json } => Ev::Frame(
-                session,
+            ClientEvent::Frame { pane, json } => Ev::Frame(
+                pane,
                 Box::new(serde_json::from_str(json).expect("frame json")),
             ),
             ClientEvent::Layout(l) => Ev::Layout(l),
@@ -96,11 +96,7 @@ fn sh(c: &Client, script: Option<&str>) -> PaneId {
         })
         .expect("new tab");
     let pane = pane.unwrap();
-    c.send(&ClientMsg::Resize {
-        session: pane,
-        size: SIZE,
-    })
-    .unwrap();
+    c.send(&ClientMsg::Resize { pane, size: SIZE }).unwrap();
     pane
 }
 
@@ -152,7 +148,7 @@ fn eventually(what: &str, mut f: impl FnMut() -> bool) {
 
 fn type_text(c: &Client, session: PaneId, text: &str) {
     c.send(&ClientMsg::Input {
-        session,
+        pane: session,
         event: InputEvent::Text { data: text.into() },
     })
     .unwrap();
@@ -168,7 +164,7 @@ fn wait_for(c: &Client, rx: &Receiver<Ev>, session: PaneId, needle: &str) -> Tex
             Ok(Ev::Frame(s, f)) if s == session => {
                 screen.apply(&f);
                 c.send(&ClientMsg::Ack {
-                    session,
+                    pane: session,
                     seq: f.seq,
                 })
                 .unwrap();
@@ -193,14 +189,55 @@ fn spawn_type_and_see_the_output() {
         (hello.version, hello.build.as_str()),
         (PROTOCOL_VERSION, "test-build")
     );
-    assert_eq!(hello.busy, Some(vec![]), "no panes, nothing running");
+    assert!(hello.busy.is_empty(), "no panes, nothing running");
     let s = sh(&c, None);
-    c.send(&ClientMsg::Attach { session: s }).unwrap();
+    c.send(&ClientMsg::Attach { pane: s }).unwrap();
     type_text(&c, s, "echo hi-$((40+2))\r");
     wait_for(&c, &rx, s, "hi-42");
     d.shutdown();
     h.join().unwrap().unwrap();
     assert!(!path.exists(), "socket removed on exit");
+}
+
+/// `kibann` first in a new pane's argv is the daemon's own (`KIBANN_BIN`),
+/// wherever the asker runs; `Type` reaches the program once it printed.
+#[test]
+fn kibann_in_argv_is_the_daemons_own() {
+    let path = socket();
+    let (d, h) = start(&path, Duration::from_secs(60));
+    d.set_pane_env(daemon::server::PaneEnv {
+        bin: Some("/bin/sh".into()),
+        ..Default::default()
+    });
+    let (f, rx) = events();
+    let c = Client::connect(&path, f).unwrap();
+    let script = "echo own-$((1+1)); exec cat";
+    let (p, _) = c
+        .act(Action::NewTab {
+            near: None,
+            cwd: None,
+            argv: Some(vec!["kibann".into(), "-c".into(), script.into()]),
+            focus: true,
+        })
+        .unwrap();
+    let p = p.unwrap();
+    c.send(&ClientMsg::Resize {
+        pane: p,
+        size: SIZE,
+    })
+    .unwrap();
+    c.send(&ClientMsg::Attach { pane: p }).unwrap();
+    wait_for(&c, &rx, p, "own-2");
+    let typed = c.request(|req| ClientMsg::Type {
+        req,
+        pane: p,
+        text: "typed-in".into(),
+        enter: true,
+    });
+    assert_eq!(typed.unwrap(), Reply::Ok);
+    wait_for(&c, &rx, p, "typed-in");
+    d.shutdown();
+    h.join().unwrap().unwrap();
 }
 
 #[test]
@@ -212,8 +249,8 @@ fn two_clients_see_the_same_pane() {
     let (f, rx2) = events();
     let b = Client::connect(&path, f).unwrap();
     let s = sh(&a, None);
-    a.send(&ClientMsg::Attach { session: s }).unwrap();
-    b.send(&ClientMsg::Attach { session: s }).unwrap();
+    a.send(&ClientMsg::Attach { pane: s }).unwrap();
+    b.send(&ClientMsg::Attach { pane: s }).unwrap();
     type_text(&a, s, "echo both-$((2+2))\r");
     wait_for(&a, &rx, s, "both-4");
     wait_for(&b, &rx2, s, "both-4");
@@ -233,7 +270,7 @@ fn sessions_keep_running_while_detached() {
         let (f, rx) = events();
         let c = Client::connect(&path, f).unwrap();
         let s = sh(&c, None);
-        c.send(&ClientMsg::Attach { session: s }).unwrap();
+        c.send(&ClientMsg::Attach { pane: s }).unwrap();
         type_text(&c, s, "sleep 0.3; echo later-$((1+1))\r");
         wait_for(&c, &rx, s, "sleep 0.3");
         s
@@ -243,7 +280,7 @@ fn sessions_keep_running_while_detached() {
     let (f, rx) = events();
     let c = Client::connect(&path, f).unwrap();
     assert_eq!(c.layout().unwrap().panes(), vec![s]);
-    c.send(&ClientMsg::Attach { session: s }).unwrap();
+    c.send(&ClientMsg::Attach { pane: s }).unwrap();
     wait_for(&c, &rx, s, "later-2");
     d.shutdown();
     h.join().unwrap().unwrap();
@@ -422,21 +459,16 @@ fn a_client_that_stops_reading_stalls_nobody() {
         &stuck,
         Some("while :; do echo flood flood flood flood; done"),
     );
-    stuck.send(&ClientMsg::Attach { session: flood }).unwrap();
+    stuck.send(&ClientMsg::Attach { pane: flood }).unwrap();
     // Acks keep the flood's frames coming, to fill the socket and the outbox.
     for seq in 1..200 {
-        stuck
-            .send(&ClientMsg::Ack {
-                session: flood,
-                seq,
-            })
-            .unwrap();
+        stuck.send(&ClientMsg::Ack { pane: flood, seq }).unwrap();
     }
 
     let (f, rx) = events();
     let c = Client::connect(&path, f).unwrap();
     let s = sh(&c, None);
-    c.send(&ClientMsg::Attach { session: s }).unwrap();
+    c.send(&ClientMsg::Attach { pane: s }).unwrap();
     type_text(&c, s, "echo fine-$((2+3))\r");
     wait_for(&c, &rx, s, "fine-5");
     drop(held);
@@ -523,16 +555,6 @@ fn clients_racing_to_start_share_one_daemon() {
     }
 }
 
-#[test]
-fn the_daemon_can_run_in_process() {
-    let (f, rx) = events();
-    let c = daemon::in_process(f).unwrap();
-    let s = sh(&c, None);
-    c.send(&ClientMsg::Attach { session: s }).unwrap();
-    type_text(&c, s, "echo inproc-$((3*3))\r");
-    wait_for(&c, &rx, s, "inproc-9");
-}
-
 /// Median time from a typed character to the frame that shows it.
 /// Apply and ack frames for `s` until a line ends with `marker`.
 fn shows(
@@ -556,7 +578,7 @@ fn shows(
             && id == s
         {
             c.send(&ClientMsg::Ack {
-                session: s,
+                pane: s,
                 seq: f.seq,
             })
             .unwrap();
@@ -569,7 +591,7 @@ fn shows(
 }
 
 fn echo_latency(c: &Client, rx: &Receiver<Ev>, s: PaneId) -> Duration {
-    c.send(&ClientMsg::Attach { session: s }).unwrap();
+    c.send(&ClientMsg::Attach { pane: s }).unwrap();
     type_text(c, s, "stty -icanon; echo ready\r");
     let mut screen = wait_for(c, rx, s, "ready");
     let mut times = Vec::new();
@@ -583,7 +605,7 @@ fn echo_latency(c: &Client, rx: &Receiver<Ev>, s: PaneId) -> Duration {
                 && id == s
             {
                 c.send(&ClientMsg::Ack {
-                    session: s,
+                    pane: s,
                     seq: f.seq,
                 })
                 .unwrap();
@@ -617,19 +639,11 @@ fn the_socket_adds_little_latency() {
     let (f, rx) = events();
     let c = Client::connect(&path, f).unwrap();
     let s = sh(&c, None);
-    let socket = echo_latency(&c, &rx, s);
-
-    let (f, rx) = events();
-    let local = daemon::in_process(f).unwrap();
-    let s = sh(&local, None);
-    let in_process = echo_latency(&local, &rx, s);
-
-    eprintln!("echo latency: socket {socket:?}, in process {in_process:?}");
-    // A margin for a busy machine, still well under one frame (16 ms).
-    assert!(
-        socket < in_process + Duration::from_millis(5),
-        "socket {socket:?} vs in process {in_process:?}"
-    );
+    let median = echo_latency(&c, &rx, s);
+    eprintln!("echo latency over the socket: {median:?}");
+    // The session paces frames to one per 16 ms slot; the socket itself
+    // should add next to nothing on top (a busy CI machine gets slack).
+    assert!(median < Duration::from_millis(40), "echo took {median:?}");
     d.shutdown();
     h.join().unwrap().unwrap();
 }
@@ -735,10 +749,7 @@ fn agents_are_detected_and_done_while_unseen() {
     let p = p.unwrap();
     next_status(&rx, p, Some(AgentState::Working));
     assert_eq!(agent_state(&app, first), None, "a plain shell has none");
-    let panes = match app.request(|req| ClientMsg::Panes { req }).unwrap() {
-        Reply::Panes { panes } => panes,
-        other => panic!("{other:?}"),
-    };
+    let panes = app.panes().unwrap();
     let info = panes.iter().find(|i| i.id == p).unwrap();
     assert_eq!(info.agent.as_deref(), Some("claude"));
     assert_eq!(info.state, Some(AgentState::Working));
@@ -866,10 +877,7 @@ fn panes_know_their_checkout() {
     let q = q.unwrap();
     next_git(&rx, q, "the second pane", |d| d.git.is_some());
     assert_eq!(d.checkouts_watched(), 1);
-    let panes = match app.request(|req| ClientMsg::Panes { req }).unwrap() {
-        Reply::Panes { panes } => panes,
-        other => panic!("{other:?}"),
-    };
+    let panes = app.panes().unwrap();
     assert!(
         panes
             .iter()
@@ -935,7 +943,7 @@ fn frame_with_bg(c: &Client, rx: &Receiver<Ev>, session: PaneId, bg: u32) {
             && s == session
         {
             c.send(&ClientMsg::Ack {
-                session,
+                pane: session,
                 seq: f.seq,
             })
             .unwrap();
@@ -955,7 +963,7 @@ fn a_theme_reaches_every_session_and_new_ones() {
     let (f, rx) = events();
     let c = Client::connect(&path, f).unwrap();
     let a = sh(&c, None);
-    c.send(&ClientMsg::Attach { session: a }).unwrap();
+    c.send(&ClientMsg::Attach { pane: a }).unwrap();
     frame_with_bg(&c, &rx, a, 0x000000);
 
     let light = proto::theme::Theme::kibann_light();
@@ -969,7 +977,7 @@ fn a_theme_reaches_every_session_and_new_ones() {
     frame_with_bg(&c, &rx, a, 0xffffff);
 
     let b = sh(&c, None);
-    c.send(&ClientMsg::Attach { session: b }).unwrap();
+    c.send(&ClientMsg::Attach { pane: b }).unwrap();
     frame_with_bg(&c, &rx, b, 0xffffff);
     d.shutdown();
     h.join().unwrap().unwrap();
@@ -999,7 +1007,7 @@ fn the_theme_outlives_the_daemon() {
     let (f, rx) = events();
     let c = Client::connect(&path, f).unwrap();
     let a = sh(&c, None);
-    c.send(&ClientMsg::Attach { session: a }).unwrap();
+    c.send(&ClientMsg::Attach { pane: a }).unwrap();
     frame_with_bg(&c, &rx, a, 0xffffff);
     d.shutdown();
     h.join().unwrap().unwrap();
@@ -1018,7 +1026,7 @@ fn stopping_saves_the_layout_and_says_what_was_running() {
     // The shell's own child, in front: what a stop would end.
     type_text(&c, first, "set -m; sleep 30\r");
     eventually("sleep counts as busy", || {
-        c.hello().unwrap().busy == Some(vec!["sleep".to_owned()])
+        c.hello().unwrap().busy == ["sleep"]
     });
     assert!(client::lock_held(&path));
     c.stop(&path).unwrap();
@@ -1105,7 +1113,7 @@ fn the_layout_comes_back_after_the_sessions_ended() {
     let _ = b;
     let first = l.tabs[0].tree.panes()[0];
     eventually("the first pane starts in its directory", || {
-        let Ok(Reply::Panes { panes }) = c.request(|req| ClientMsg::Panes { req }) else {
+        let Ok(panes) = c.panes() else {
             return false;
         };
         panes
@@ -1191,14 +1199,12 @@ fn a_layout_opens_in_one_go() {
     });
     // The pane list says what runs where: the exec'd shell is the pane's
     // own shell, so nothing.
-    eventually("the panes' directories", || {
-        match c.request(|req| ClientMsg::Panes { req }).unwrap() {
-            Reply::Panes { panes: list } => list
-                .iter()
-                .filter(|p| panes.contains(&p.id))
-                .all(|p| p.cwd.as_deref() == Some(cwd.as_str())),
-            _ => false,
-        }
+    eventually("the panes' directories", || match c.panes() {
+        Ok(list) => list
+            .iter()
+            .filter(|p| panes.contains(&p.id))
+            .all(|p| p.cwd.as_deref() == Some(cwd.as_str())),
+        _ => false,
     });
     d.shutdown();
     h.join().unwrap().unwrap();

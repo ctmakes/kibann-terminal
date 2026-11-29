@@ -1,4 +1,5 @@
-import type { Frame } from "./index";
+import { Flag } from "./generated/constants";
+import type { Frame } from "./generated/Frame";
 
 export class FrameDecodeError extends Error {}
 
@@ -23,4 +24,14 @@ export function decodeFrame(raw: unknown): Frame {
     throw new FrameDecodeError("malformed frame");
   }
   return f;
+}
+
+/** A style's underline kind (`Underline`), from its flags. */
+export function underlineOf(flags: number): number {
+  return (flags & Flag.UNDERLINE_MASK) >> Flag.UNDERLINE_SHIFT;
+}
+
+/** `flags` with underline kind `ul`. */
+export function withUnderline(flags: number, ul: number): number {
+  return (flags & ~Flag.UNDERLINE_MASK) | (ul << Flag.UNDERLINE_SHIFT);
 }

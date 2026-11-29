@@ -80,7 +80,8 @@ pub enum Action {
         near: Option<PaneId>,
         #[ts(optional)]
         cwd: Option<String>,
-        /// A program instead of the login shell.
+        /// A program instead of the login shell. `kibann` first is the
+        /// daemon's own.
         #[ts(optional)]
         argv: Option<Vec<String>>,
         focus: bool,

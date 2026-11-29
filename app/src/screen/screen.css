@@ -4,7 +4,7 @@
 .screen-node { position: relative; display: flex; min-width: 0; min-height: 0; box-sizing: border-box; }
 .screen-block { overflow: hidden; }
 .screen-block > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
-.screen-block > .sidebar, .screen-block > .tab-bar { flex: 0 0 auto; }
+.screen-block > .sidebar { flex: 0 0 auto; }
 .screen-inner { flex: 1 1 auto; display: flex; min-width: 0; min-height: 0; box-sizing: border-box; overflow: hidden; }
 /* The grab area across a resizable edge: 8px. */
 .screen-handle { position: absolute; z-index: 6; }

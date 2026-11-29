@@ -28,11 +28,10 @@
   <h1>Panes</h1>
   <ul id="list"></ul>
 <script>
-  const RANK = { blocked: 0, done: 1, working: 2, idle: 3 };
   const list = document.getElementById("list");
   kibann.on("state", (s) => {
     const tabNo = new Map(s.tabs.map((t, i) => [t.id, i + 1]));
-    const order = [...s.panes].sort((a, b) => (RANK[a.state] ?? 4) - (RANK[b.state] ?? 4));
+    const order = [...s.panes].sort((a, b) => kibann.rank(a.state) - kibann.rank(b.state));
     list.replaceChildren(
       ...order.map((p) => {
         const li = document.createElement("li");
@@ -43,7 +42,7 @@
         text.className = "text";
         const t = document.createElement("span");
         t.className = "t";
-        t.textContent = p.agent ? `${p.agent} · ${p.title}` : p.title || "shell";
+        t.textContent = kibann.label(p);
         const w = document.createElement("span");
         w.className = "w";
         w.textContent = p.repo ? `${p.repo}${p.branch ? " · " + p.branch : ""}${p.changed ? "  ●" + p.changed : ""}` : p.cwd;

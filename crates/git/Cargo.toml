@@ -6,6 +6,5 @@ license.workspace = true
 description = "Git context for panes: discovery, status and watching, by running git"
 
 [dependencies]
-ignore = "0.4"
 notify = "8"
 proto = { path = "../proto" }

@@ -2,7 +2,8 @@
 
 /** A command the app handles. */
 export type Command =
-  | "app_exe"
+  | "ask_pending"
+  | "ask_answer"
   | "changelog"
   | "set_badge"
   | "notify"
@@ -60,4 +61,5 @@ export type EventName =
   | "update-status"
   | "update-ready"
   | "service-lost"
-  | "service-back";
+  | "service-back"
+  | "ask";

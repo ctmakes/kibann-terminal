@@ -41,19 +41,7 @@ pub enum State {
     Blocked,
 }
 
-/// A program's name as compared: its file name (after `/` or `\\`), in
-/// lower case, without `.exe` (`C:\\bin\\Claude.EXE` is `claude`).
-fn base(s: &str) -> String {
-    let name = s
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(s)
-        .to_ascii_lowercase();
-    match name.strip_suffix(".exe") {
-        Some(n) => n.to_owned(),
-        None => name,
-    }
-}
+use sys::process::program_name as base;
 
 /// The agent a process is, from its name and arguments.
 ///

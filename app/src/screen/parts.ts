@@ -5,17 +5,15 @@
 // user allowed it (its part.json's permissions); running programs is
 // checked again by the app's backend.
 
-import type { PartNow, PartState, PartTheme, Permissions } from "../proto";
-import { PART_API } from "../proto/generated/constants";
+import type { ExecResult } from "../host";
+import type { PartNow } from "../proto/generated/PartNow";
+import type { PartState } from "../proto/generated/PartState";
+import type { PartTheme } from "../proto/generated/PartTheme";
+import type { Permissions } from "../proto/generated/Permissions";
+import { PART_API } from "../proto/generated/parts";
 import type { BlockSlot } from "./engine";
 
 export type { PartState, PartTheme };
-
-export interface ExecResult {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-}
 
 /** What the workspace does for parts. */
 export interface PartContext {

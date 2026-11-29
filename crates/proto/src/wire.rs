@@ -22,10 +22,10 @@ use crate::{Frame, InputEvent, ReadSource, Resize};
 /// they are how an app finds an older daemon and replaces it. Their fields
 /// never change; new ones may be added to [`Reply::Hello`], with defaults,
 /// since an older daemon leaves them out.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 
 /// Largest message accepted, so a bad length can't make us allocate gigabytes.
-pub const MAX_MESSAGE: usize = 64 << 20;
+const MAX_MESSAGE: usize = 64 << 20;
 
 /// Matches a reply to its request.
 pub type ReqId = u32;
@@ -76,6 +76,17 @@ pub enum ClientMsg {
         /// Only the last this many lines.
         lines: Option<u32>,
     },
+    /// Type `text` into the pane (pasted if it has several lines, so a
+    /// shell takes it as one), then Enter if `enter`. A pane just opened
+    /// gets it once its program printed something, usually the prompt:
+    /// typed sooner, it would show twice. Replied with [`Reply::Ok`] once
+    /// typed.
+    Type {
+        req: ReqId,
+        pane: PaneId,
+        text: String,
+        enter: bool,
+    },
     /// Whether the pane's program ended, and whether `mark` was printed
     /// there (see [`crate::MARK_OSC`]). Replied with [`Reply::Status`].
     Status {
@@ -112,29 +123,29 @@ pub enum ClientMsg {
         req: ReqId,
         theme: crate::theme::Theme,
     },
-    /// Send this session's frames to this connection, starting with a full
-    /// frame. Takes the session over from another connection.
+    /// Send this pane's frames to this connection, starting with a full
+    /// frame. Takes the pane over from another connection.
     Attach {
-        session: PaneId,
+        pane: PaneId,
     },
     Detach {
-        session: PaneId,
+        pane: PaneId,
     },
     Input {
-        session: PaneId,
+        pane: PaneId,
         event: InputEvent,
     },
     Resize {
-        session: PaneId,
+        pane: PaneId,
         size: Resize,
     },
     Ack {
-        session: PaneId,
+        pane: PaneId,
         #[ts(type = "number")]
         seq: u64,
     },
     RequestFull {
-        session: PaneId,
+        pane: PaneId,
     },
     /// With no panes open: reopen the saved layout, a fresh shell in each
     /// pane's directory. Replied with [`Reply::Restored`].
@@ -157,6 +168,7 @@ impl ClientMsg {
             | Act { req, .. }
             | Panes { req }
             | Read { req, .. }
+            | Type { req, .. }
             | Status { req, .. }
             | Report { req, .. }
             | Diff { req, .. }
@@ -206,9 +218,7 @@ pub enum Reply {
         build: String,
         /// What runs in the panes besides their shells: one program name for
         /// each pane not at its prompt. Ending the daemon would end them.
-        /// `None` from a daemon that doesn't say (before protocol 9).
-        #[serde(default)]
-        busy: Option<Vec<String>>,
+        busy: Vec<String>,
     },
     Layout {
         layout: Layout,
@@ -303,7 +313,7 @@ pub enum ServerMsg<F = Frame> {
         reply: Reply,
     },
     Frame {
-        session: PaneId,
+        pane: PaneId,
         frame: F,
     },
     /// The layout changed (to connections that sent [`ClientMsg::Watch`]).
@@ -450,20 +460,20 @@ mod tests {
                 source: ReadSource::Recent,
                 lines: Some(10),
             },
-            ClientMsg::Attach { session: 1 },
-            ClientMsg::Detach { session: 1 },
+            ClientMsg::Attach { pane: 1 },
+            ClientMsg::Detach { pane: 1 },
             ClientMsg::Input {
-                session: 1,
+                pane: 1,
                 event: InputEvent::Text {
                     data: "ls\r".into(),
                 },
             },
             ClientMsg::Resize {
-                session: 1,
+                pane: 1,
                 size: size(),
             },
-            ClientMsg::Ack { session: 1, seq: 9 },
-            ClientMsg::RequestFull { session: 1 },
+            ClientMsg::Ack { pane: 1, seq: 9 },
+            ClientMsg::RequestFull { pane: 1 },
             ClientMsg::Shutdown,
         ];
         for m in msgs {
@@ -477,20 +487,16 @@ mod tests {
         write_msg(
             &mut buf,
             &ServerMsg::Frame {
-                session: 5,
+                pane: 5,
                 frame: frame(),
             },
         )
         .unwrap();
         let raw: RawServerMsg = read_msg(&mut buf.as_slice()).unwrap().unwrap();
-        let ServerMsg::Frame {
-            session,
-            frame: json,
-        } = raw
-        else {
+        let ServerMsg::Frame { pane, frame: json } = raw else {
             panic!("not a frame");
         };
-        assert_eq!(session, 5);
+        assert_eq!(pane, 5);
         let back: Frame = serde_json::from_str(json.get()).unwrap();
         assert_eq!(back, frame());
 
@@ -520,15 +526,14 @@ mod tests {
         );
         let shutdown = serde_json::to_value(ClientMsg::Shutdown).unwrap();
         assert_eq!(shutdown, serde_json::json!({"t": "shutdown"}));
-        // An older daemon's reply, without the fields added since.
-        let old: Reply = serde_json::from_str(r#"{"t":"hello","version":7,"build":"x"}"#).unwrap();
+        let reply = Reply::Hello {
+            version: 7,
+            build: "x".into(),
+            busy: vec!["vim".into()],
+        };
         assert_eq!(
-            old,
-            Reply::Hello {
-                version: 7,
-                build: "x".into(),
-                busy: None
-            }
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!({"t": "hello", "version": 7, "build": "x", "busy": ["vim"]})
         );
     }
 

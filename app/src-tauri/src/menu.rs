@@ -1,10 +1,7 @@
-//! The macOS menu bar, the quit items, and the page's shortcuts shown on
-//! the menu's items.
+//! The macOS menu bar, every menu's clicks, and the page's shortcuts shown
+//! on the menu's items.
 
-use proto::wire::ClientMsg;
-use tauri::{AppHandle, Manager};
-
-use crate::link::Term;
+use tauri::AppHandle;
 
 /// The shortcuts changed (the config's `keybind`): show each menu item's
 /// new key, or none, so a key the config moved elsewhere doesn't also run
@@ -35,20 +32,45 @@ pub fn menu_keys(app: AppHandle, keys: std::collections::HashMap<String, Option<
     }
 }
 
-/// End every shell and the daemon, then quit.
+/// Every menu's clicks: the app menu's (macOS) and the tray icon's.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) fn quit_ending_sessions(app: &AppHandle) {
-    if let Some(t) = app.try_state::<Term>() {
-        let _ = t.send(ClientMsg::Shutdown);
+pub(crate) fn on_event(app: &AppHandle, id: &str) {
+    if id.starts_with(crate::tray::PREFIX) {
+        crate::tray::on_menu(app, id);
+    } else {
+        #[cfg(target_os = "macos")]
+        app_menu(app, id);
     }
-    app.exit(0);
 }
 
-/// Menu item id for [`quit_ending_sessions`].
+/// The app menu's clicks.
+#[cfg(target_os = "macos")]
+fn app_menu(app: &AppHandle, id: &str) {
+    use tauri::Emitter;
+    match id {
+        // A `Command` as JSON: the page runs it.
+        _ if id.starts_with('{') => {
+            let _ = app.emit(crate::event::MENU_ACTION, id);
+        }
+        QUIT_END_SESSIONS => crate::quit::ask_then_end(app),
+        QUIT_KEY => crate::quit::close_or_quit(app),
+        WHATS_NEW => {
+            let _ = app.emit(crate::event::WHATS_NEW, ());
+        }
+        CHECK_UPDATES => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { crate::update::check(&app, true).await });
+        }
+        _ => {}
+    }
+}
+
+/// Menu item id for [`crate::quit::ask_then_end`].
 #[cfg(target_os = "macos")]
 pub(crate) const QUIT_END_SESSIONS: &str = "quit-end-sessions";
-/// Menu item id for Cmd+Q: with the menu-bar icon it only closes the window
-/// (the app keeps watching agents), without it it quits the app.
+/// Menu item id for Cmd+Q ([`crate::quit::close_or_quit`]): with the
+/// menu-bar icon it only closes the window (the app keeps watching agents),
+/// without it it quits the app.
 #[cfg(target_os = "macos")]
 pub(crate) const QUIT_KEY: &str = "quit-key";
 
@@ -99,7 +121,7 @@ pub(crate) const WHATS_NEW: &str = "whats-new";
 /// their shortcuts. An item's id is its `Command` as JSON.
 #[cfg(target_os = "macos")]
 pub(crate) fn menu_bar(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use proto::command::Command;
+    use files::command::Command;
     use proto::layout::Dir;
     use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
     let item = |id: &str, text: &str, accel: &str| {

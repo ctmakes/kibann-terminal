@@ -6,3 +6,4 @@ license.workspace = true
 description = "Which coding agent runs in a pane and what it is doing, from its process, title and screen."
 
 [dependencies]
+sys = { path = "../sys" }

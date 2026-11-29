@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Flag } from "../proto";
+import { Flag } from "../proto/generated/constants";
 import { buildFrame, Screen, style } from "./screen";
 
 describe("buildFrame", () => {

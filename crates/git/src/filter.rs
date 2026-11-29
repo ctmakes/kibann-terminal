@@ -1,8 +1,7 @@
 //! Which filesystem events can change what `git status` says.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use crate::Checkout;
 
@@ -36,24 +35,28 @@ fn git_file_matters(rel: &Path) -> bool {
 }
 
 /// Decides whether a changed path matters to a checkout.
-pub struct Filter {
+pub(crate) struct Filter {
     checkout: Checkout,
-    ignore: Gitignore,
+    /// What the last `git status` said is ignored, relative to the root:
+    /// git's own answer, nested `.gitignore`s and global excludes included.
+    /// A path never seen before counts until a run says it's ignored.
+    ignored: HashSet<PathBuf>,
 }
 
 impl Filter {
-    pub fn new(checkout: &Checkout, global_excludes: Option<&Path>) -> Filter {
-        let mut b = GitignoreBuilder::new(&checkout.root);
-        // Errors (a missing file, a bad line) leave the rest in place.
-        let _ = b.add(checkout.root.join(".gitignore"));
-        let _ = b.add(checkout.common_dir.join("info/exclude"));
-        if let Some(g) = global_excludes {
-            let _ = b.add(g);
-        }
+    pub fn new(checkout: &Checkout) -> Filter {
         Filter {
             checkout: checkout.clone(),
-            ignore: b.build().unwrap_or_else(|_| Gitignore::empty()),
+            ignored: HashSet::new(),
         }
+    }
+
+    /// Learn what's ignored from a status run (`git status --ignored`).
+    pub fn set_ignored(&mut self, paths: &[String]) {
+        self.ignored = paths
+            .iter()
+            .map(|p| PathBuf::from(p.trim_end_matches('/')))
+            .collect();
     }
 
     /// Whether a change to `path` could change the checkout's status.
@@ -75,40 +78,8 @@ impl Filter {
             // own seen through a different path.
             return Some(false);
         }
-        if rel.as_os_str().is_empty() {
-            return Some(true);
-        }
-        let is_dir = path.is_dir();
-        Some(
-            !self
-                .ignore
-                .matched_path_or_any_parents(path, is_dir)
-                .is_ignore(),
-        )
+        Some(!rel.ancestors().any(|a| self.ignored.contains(a)))
     }
-
-    /// Whether `path` is an ignore file the filter was built from.
-    pub fn is_ignore_file(&self, path: &Path) -> bool {
-        path == self.checkout.root.join(".gitignore")
-            || path == self.checkout.common_dir.join("info/exclude")
-    }
-}
-
-/// The user's global excludes file (`core.excludesFile`, else
-/// `$XDG_CONFIG_HOME/git/ignore` or `~/.config/git/ignore`).
-pub fn global_excludes(dir: &Path) -> Option<PathBuf> {
-    let mut cmd = crate::git(dir);
-    cmd.args(["config", "--path", "core.excludesFile"]);
-    if let Ok(Some(out)) = crate::output(cmd) {
-        let p = String::from_utf8_lossy(&out).trim().to_owned();
-        if !p.is_empty() {
-            return Some(PathBuf::from(p));
-        }
-    }
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| proto::paths::home_dir().map(|h| h.join(".config")))?;
-    Some(base.join("git/ignore"))
 }
 
 #[cfg(test)]
@@ -133,7 +104,7 @@ mod tests {
 
     #[test]
     fn git_dir_files() {
-        let f = Filter::new(&checkout(false), None);
+        let f = Filter::new(&checkout(false));
         let m = |p: &str| f.matters(Path::new(p));
         assert_eq!(m("/r/proj/.git/HEAD"), Some(true));
         assert_eq!(m("/r/proj/.git/index"), Some(true));
@@ -150,7 +121,7 @@ mod tests {
 
     #[test]
     fn a_linked_worktree_sees_its_own_head_and_shared_refs() {
-        let f = Filter::new(&checkout(true), None);
+        let f = Filter::new(&checkout(true));
         let m = |p: &str| f.matters(Path::new(p));
         assert_eq!(m("/r/proj/.git/worktrees/fix/HEAD"), Some(true));
         assert_eq!(m("/r/proj/.git/worktrees/other/HEAD"), Some(false));
@@ -158,5 +129,23 @@ mod tests {
         assert_eq!(m("/r/proj/.git/HEAD"), Some(true));
         assert_eq!(m("/w/fix/a.rs"), Some(true));
         assert_eq!(m("/r/proj/a.rs"), None);
+    }
+
+    #[test]
+    fn what_git_says_is_ignored_doesnt_matter() {
+        let mut f = Filter::new(&checkout(false));
+        let m = |f: &Filter, p: &str| f.matters(Path::new(p));
+        assert_eq!(
+            m(&f, "/r/proj/target/debug/out.o"),
+            Some(true),
+            "not known yet"
+        );
+        f.set_ignored(&["target/".into(), "logs/a.log".into()]);
+        assert_eq!(m(&f, "/r/proj/target"), Some(false));
+        assert_eq!(m(&f, "/r/proj/target/debug/out.o"), Some(false));
+        assert_eq!(m(&f, "/r/proj/logs/a.log"), Some(false));
+        assert_eq!(m(&f, "/r/proj/logs/b.log"), Some(true));
+        assert_eq!(m(&f, "/r/proj/targets.rs"), Some(true));
+        assert_eq!(m(&f, "/r/proj"), Some(true));
     }
 }

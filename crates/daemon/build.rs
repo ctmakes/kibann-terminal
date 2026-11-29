@@ -5,15 +5,29 @@
 //!
 //! What counts is found from `Cargo.lock`: this crate and every package it
 //! depends on. For a package from a registry or git, its version and
-//! checksum; for one of ours (a crate under `crates/`), its source. The
-//! app, the CLI and the user's files (workspaces, screens, parts, skills)
-//! aren't among them, so changing those keeps the daemon.
+//! checksum; for one of ours (a crate under `crates/`), its source. Our
+//! crates' dev-dependencies (test helpers like `client`) don't count: their
+//! own `Cargo.toml` says which dependencies are only for tests. The app,
+//! the CLI and the user's files (workspaces, screens, parts, skills) aren't
+//! among them, so changing those keeps the daemon.
+//!
+//! The fingerprint is compared for equality only, so FNV-1a does.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
+/// FNV-1a, 64 bits: stable across builds and Rust releases, unlike std's
+/// hasher.
+struct Fnv(u64);
+
+impl Fnv {
+    fn update(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
 
 fn files(path: &Path, out: &mut Vec<PathBuf>) {
     if path.is_dir() {
@@ -32,8 +46,16 @@ fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let lock = root.join("Cargo.lock");
     println!("cargo:rerun-if-changed={}", lock.display());
-    let (locked, ours) = closure(&fs::read_to_string(&lock).expect("Cargo.lock"), "daemon");
-    let mut hash = Sha256::new();
+    let packages = parse_lock(&fs::read_to_string(&lock).expect("Cargo.lock"));
+    let (locked, ours) = closure(&packages, "daemon", |name| {
+        let manifest = root.join("crates").join(name).join("Cargo.toml");
+        println!("cargo:rerun-if-changed={}", manifest.display());
+        let text = fs::read_to_string(&manifest).unwrap_or_else(|_| {
+            panic!("{name} is ours (no source in Cargo.lock) but isn't in crates/")
+        });
+        not_for_tests(&text)
+    });
+    let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
     for line in &locked {
         hash.update(line.as_bytes());
         hash.update(b"\n");
@@ -41,10 +63,6 @@ fn main() {
     let mut all = Vec::new();
     for name in &ours {
         let dir = root.join("crates").join(name);
-        assert!(
-            dir.is_dir(),
-            "{name} is ours (no source in Cargo.lock) but isn't in crates/"
-        );
         for input in ["src", "Cargo.toml", "build.rs"] {
             let path = dir.join(input);
             println!("cargo:rerun-if-changed={}", path.display());
@@ -55,63 +73,136 @@ fn main() {
     for f in &all {
         let rel = f.strip_prefix(&root).unwrap_or(f);
         hash.update(rel.to_string_lossy().replace('\\', "/").as_bytes());
-        hash.update([0]);
+        hash.update(&[0]);
         // Line endings depend on the checkout (Git on Windows), not the code.
         let bytes = fs::read(f).unwrap_or_default();
         let bytes: Vec<u8> = bytes.into_iter().filter(|&b| b != b'\r').collect();
-        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(&(bytes.len() as u64).to_le_bytes());
         hash.update(&bytes);
     }
-    let digest = hash.finalize();
-    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    println!("cargo:rustc-env=KIBANN_DAEMON_BUILD={hex}");
+    println!("cargo:rustc-env=KIBANN_DAEMON_BUILD={:016x}", hash.0);
 }
 
-/// `root` and everything it depends on in `Cargo.lock`: one line for each
-/// package from elsewhere (`name version source checksum`), and the names
-/// of ours (no source). A `dependencies` item is `name`, or `name version`
-/// when the lock has several versions of it.
-fn closure(lock: &str, root: &str) -> (BTreeSet<String>, BTreeSet<String>) {
-    let table: toml::Table = lock.parse().expect("Cargo.lock is TOML");
-    let packages = table
-        .get("package")
-        .and_then(|p| p.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let field =
-        |p: &toml::Value, k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+/// One `[[package]]` of `Cargo.lock`.
+#[derive(Default)]
+struct Package {
+    fields: BTreeMap<String, String>,
+    /// `name`, or `name version` when the lock has several versions of it
+    /// (possibly followed by a source in parentheses).
+    dependencies: Vec<String>,
+}
+
+impl Package {
+    fn get(&self, k: &str) -> &str {
+        self.fields.get(k).map_or("", String::as_str)
+    }
+}
+
+/// The packages of a version 4 `Cargo.lock`. Each is `key = "value"` lines
+/// and a `dependencies = [ "...", ]` list, one item a line.
+fn parse_lock(text: &str) -> Vec<Package> {
+    assert!(
+        text.lines().any(|l| l.trim() == "version = 4"),
+        "Cargo.lock isn't version 4: build.rs reads its lines"
+    );
+    let mut packages = Vec::new();
+    let mut in_deps = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line == "[[package]]" {
+            packages.push(Package::default());
+            in_deps = false;
+            continue;
+        }
+        let Some(p) = packages.last_mut() else {
+            continue;
+        };
+        if in_deps {
+            if line == "]" {
+                in_deps = false;
+            } else {
+                p.dependencies
+                    .push(unquote(line.trim_end_matches(',')).to_owned());
+            }
+        } else if line == "dependencies = [" {
+            in_deps = true;
+        } else if let Some((k, v)) = line.split_once(" = ") {
+            p.fields.insert(k.to_owned(), unquote(v).to_owned());
+        }
+    }
+    packages
+}
+
+fn unquote(s: &str) -> &str {
+    s.trim().trim_matches('"')
+}
+
+/// The names in a `Cargo.toml`'s `[dependencies]` and `[build-dependencies]`
+/// tables, target-specific ones included, but not `[dev-dependencies]`.
+fn not_for_tests(manifest: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut counts = false;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            counts = (line.ends_with("dependencies]") && !line.ends_with("dev-dependencies]"))
+                || line.starts_with("[dependencies.")
+                || line.starts_with("[build-dependencies.");
+            if let Some(name) = line
+                .strip_prefix("[dependencies.")
+                .or_else(|| line.strip_prefix("[build-dependencies."))
+            {
+                names.insert(name.trim_end_matches(']').to_owned());
+                counts = false;
+            }
+        } else if counts && let Some((key, _)) = line.split_once('=') {
+            let key = key.trim();
+            if !key.is_empty() && !key.starts_with('#') {
+                names.insert(key.split('.').next().unwrap_or(key).to_owned());
+            }
+        }
+    }
+    names
+}
+
+/// `root` and everything it depends on: one line for each package from
+/// elsewhere (`name version source checksum`), and the names of ours (no
+/// source). `deps_of_ours` names the dependencies of one of ours that count.
+fn closure(
+    packages: &[Package],
+    root: &str,
+    mut deps_of_ours: impl FnMut(&str) -> BTreeSet<String>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
     let find = |dep: &str| {
         let mut words = dep.split(' ');
         let name = words.next().unwrap_or("");
         let version = words.next();
         packages
             .iter()
-            .find(|p| field(p, "name") == name && version.is_none_or(|v| field(p, "version") == v))
+            .find(|p| p.get("name") == name && version.is_none_or(|v| p.get("version") == v))
     };
     let (mut locked, mut ours) = (BTreeSet::new(), BTreeSet::new());
     let mut todo = vec![root.to_owned()];
     while let Some(dep) = todo.pop() {
         let Some(p) = find(&dep) else { continue };
-        let new = if p.get("source").is_none() {
-            ours.insert(field(p, "name"))
+        let name = p.get("name");
+        if p.get("source").is_empty() {
+            if !ours.insert(name.to_owned()) {
+                continue;
+            }
+            let counted = deps_of_ours(name);
+            todo.extend(
+                p.dependencies
+                    .iter()
+                    .filter(|d| counted.contains(d.split(' ').next().unwrap_or("")))
+                    .cloned(),
+            );
         } else {
-            locked.insert(
-                ["name", "version", "source", "checksum"]
-                    .map(|k| field(p, k))
-                    .join(" "),
-            )
-        };
-        if !new {
-            continue;
-        }
-        for d in p
-            .get("dependencies")
-            .and_then(|d| d.as_array())
-            .into_iter()
-            .flatten()
-        {
-            if let Some(d) = d.as_str() {
-                todo.push(d.to_owned());
+            let line = ["name", "version", "source", "checksum"]
+                .map(|k| p.get(k))
+                .join(" ");
+            if locked.insert(line) {
+                todo.extend(p.dependencies.iter().cloned());
             }
         }
     }

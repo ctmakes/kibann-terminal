@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use files::screens;
-use proto::screen::{ScreenEntry, ScreenNow};
+use files::screens::{ScreenEntry, ScreenNow};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -39,12 +39,14 @@ pub struct Screens {
     /// Parts the user said no to (folder and permissions) this run, so an
     /// edit doesn't ask again.
     refused: Mutex<HashSet<String>>,
+    /// Parts being asked about now (the same keys).
+    asking: Mutex<HashSet<String>>,
     /// The config's screen, as of the last time the window was told.
     shown: Mutex<String>,
 }
 
 fn configured(app: &AppHandle) -> String {
-    app.state::<Mutex<proto::config::Settings>>()
+    app.state::<Mutex<files::config::Settings>>()
         .lock()
         .unwrap()
         .screen
@@ -54,13 +56,13 @@ fn configured(app: &AppHandle) -> String {
 /// The screen `name`, ready to show: what its parts may do, asked of the
 /// user for a part that wants more than before.
 pub fn load(app: &AppHandle, name: &str) -> Result<ScreenNow, String> {
-    let mut now = screens::now(name, base())?;
-    for (part, p) in now.parts.iter_mut() {
+    let now = screens::now(name, base())?;
+    for part in now.parts.keys() {
         let (m, origin) = screens::part(part)?;
         let Some(lines) = screens::needs_asking(&origin, &m) else {
             continue;
         };
-        let screens::Origin::User(dir) = &origin else {
+        let screens::Origin::User(dir) = origin else {
             continue;
         };
         let key = format!(
@@ -68,40 +70,53 @@ pub fn load(app: &AppHandle, name: &str) -> Result<ScreenNow, String> {
             dir.display(),
             serde_json::to_string(&m.permissions).unwrap_or_default()
         );
-        if app
-            .state::<Screens>()
-            .refused
-            .lock()
-            .unwrap()
-            .contains(&key)
         {
-            continue;
+            let screens = app.state::<Screens>();
+            // Said no to this run, or being asked now.
+            if screens.refused.lock().unwrap().contains(&key)
+                || !screens.asking.lock().unwrap().insert(key.clone())
+            {
+                continue;
+            }
         }
-        if ask(app, name, part, &lines) {
-            screens::trust(dir, &m).map_err(|e| e.to_string())?;
-            p.granted = m.permissions.clone();
-        } else {
-            app.state::<Screens>().refused.lock().unwrap().insert(key);
-        }
+        // Shown without what it asks for until the user allows it.
+        ask(app, name, part, &lines, move |app, yes| {
+            let screens = app.state::<Screens>();
+            screens.asking.lock().unwrap().remove(&key);
+            if !yes {
+                screens.refused.lock().unwrap().insert(key);
+                return;
+            }
+            match screens::trust(&dir, &m) {
+                Ok(()) => {
+                    let _ = app.emit(crate::event::SCREEN, current(app));
+                }
+                Err(e) => eprintln!("kibann: allowing a part: {e}"),
+            }
+        });
     }
     Ok(now)
 }
 
-fn ask(app: &AppHandle, screen: &str, part: &str, lines: &[String]) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+fn ask(
+    app: &AppHandle,
+    screen: &str,
+    part: &str,
+    lines: &[String],
+    answer: impl FnOnce(&AppHandle, bool) + Send + 'static,
+) {
     let list: Vec<String> = lines.iter().map(|l| format!("• {l}")).collect();
-    app.dialog()
-        .message(format!(
+    crate::ask::ask(
+        app,
+        crate::ask::AskKind::Warning,
+        format!("Allow the part {part}?"),
+        format!(
             "The screen {screen} shows the part {part}, which asks to:\n\n{}\n\nAllow it only if you trust where it came from. Without, it shows but can't do these.",
             list.join("\n")
-        ))
-        .title(format!("Allow the part {part}?"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Allow".into(),
-            "Don't Allow".into(),
-        ))
-        .blocking_show()
+        ),
+        ("Allow", Some("Don't Allow")),
+        answer,
+    );
 }
 
 /// The screen the config names. When it can't be shown, the last good one
@@ -117,11 +132,11 @@ pub fn current(app: &AppHandle) -> ScreenNow {
         Err(e) => {
             let last = app.state::<Screens>().last_good.lock().unwrap().clone();
             let mut now = last
-                .or_else(|| load(app, proto::config::DEFAULT_SCREEN).ok())
+                .or_else(|| load(app, files::config::DEFAULT_SCREEN).ok())
                 .unwrap_or_else(|| {
                     // The built-in default always reads; this is for a
                     // broken build only.
-                    screens::now(proto::config::DEFAULT_SCREEN, base()).expect("the default screen")
+                    screens::now(files::config::DEFAULT_SCREEN, base()).expect("the default screen")
                 });
             now.problem = e;
             now
@@ -160,7 +175,7 @@ pub async fn screen_load(app: AppHandle, name: String) -> Result<ScreenNow, Stri
 #[tauri::command]
 pub async fn screen_choose(app: AppHandle, name: String) -> Result<(), String> {
     screens::read(&name)?;
-    let values = if name == proto::config::DEFAULT_SCREEN {
+    let values = if name == files::config::DEFAULT_SCREEN {
         Vec::new()
     } else {
         vec![name]
@@ -198,7 +213,7 @@ pub async fn part_exec(
     }
     let path =
         daemon::installed::locate(&program).ok_or_else(|| format!("{program} isn't installed"))?;
-    let home = proto::paths::home_dir();
+    let home = sys::paths::home_dir();
     let dir = match cwd.as_deref() {
         Some("~") => home.clone(),
         Some(c) if c.starts_with("~/") => home.as_ref().map(|h| h.join(&c[2..])),

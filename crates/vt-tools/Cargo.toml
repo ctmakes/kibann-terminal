@@ -1,0 +1,14 @@
+[package]
+name = "vt-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Dev tools for the terminal: record a program's output, replay it into the frames a pane sends. Not shipped"
+publish = false
+
+[dependencies]
+proto = { path = "../proto" }
+term = { path = "../term" }
+sys = { path = "../sys" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

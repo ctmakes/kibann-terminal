@@ -1,0 +1,13 @@
+/* The app's questions (ask.ts). A file Vite bundles, not a <style> made at
+   run time: the release build's CSP blocks those. */
+.ask-modal { position: absolute; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; background: var(--k-scrim); font: 12px var(--k-ui-font); color: var(--k-strong); }
+.ask-panel { width: min(440px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow-y: auto; box-sizing: border-box; padding: 18px 20px 16px; background: var(--k-panel); border: 1px solid var(--k-divider); border-radius: 12px; box-shadow: 0 12px 40px var(--k-shadow); outline: none; }
+.ask-panel[data-kind="warning"], .ask-panel[data-kind="error"] { border-top: 3px solid var(--k-accent); }
+.ask-title { font-size: 14px; font-weight: 600; color: var(--k-bright); margin-bottom: 8px; }
+.ask-message { white-space: pre-wrap; line-height: 1.5; overflow-wrap: anywhere; }
+.ask-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.ask-button { font: 12px var(--k-ui-font); padding: 4px 14px; border-radius: 6px; border: 1px solid var(--k-muted); background: transparent; color: var(--k-bright); cursor: default; }
+.ask-button:hover { background: var(--k-tab); }
+.ask-button:focus-visible { outline: 2px solid var(--k-accent); outline-offset: 1px; }
+.ask-button.ask-primary { font-weight: 500; border-color: var(--k-accent); background: var(--k-accent); color: var(--k-accent-text); }
+.ask-button.ask-primary:hover { filter: brightness(1.1); }

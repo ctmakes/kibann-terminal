@@ -9,13 +9,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-pub mod command;
-pub mod config;
 pub mod git;
 pub mod layout;
-pub mod part;
-pub mod paths;
-pub mod screen;
 pub mod status;
 pub mod theme;
 pub mod wire;
@@ -518,10 +513,6 @@ mod tests {
             format!(
                 "/** Luminance below which a theme is dark. */\nexport const DARK_BELOW = {:?};\n",
                 theme::DARK_BELOW
-            ),
-            format!(
-                "/** The parts API's version (`kibann.api`). */\nexport const PART_API = {};\n",
-                part::PART_API
             ),
             format!(
                 "/** The daemon's wire protocol (`Hello.version`). */\nexport const PROTOCOL_VERSION = {};\n",

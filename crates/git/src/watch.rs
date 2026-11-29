@@ -3,18 +3,17 @@
 //!
 //! - One status per checkout, however many panes are in it
 //!   ([`Watcher::add`] counts them).
-//! - Events go through a [`Filter`]: ignored files (a build's output) and
-//!   git internals like objects and logs start no run.
+//! - Events go through a [`Filter`]: ignored files (a build's output, as
+//!   the last run said) and git internals like objects and logs start no
+//!   run.
 //! - The first event schedules a run [`DEBOUNCE`] later; events during a
 //!   run schedule one more after it; while a checkout keeps changing it runs
 //!   at most once per `max(1 s, 4 × last run)`, so a slow repo backs off.
 //! - Two workers run `git status`, never more, and a run past
-//!   [`RUN_TIMEOUT`] is killed.
+//!   [`RUN_TIMEOUT`](crate::RUN_TIMEOUT) is killed.
 
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -30,7 +29,6 @@ use crate::{Checkout, Filter};
 pub const DEBOUNCE: Duration = Duration::from_millis(150);
 /// Shortest gap between runs while changes keep coming.
 const MIN_GAP: Duration = Duration::from_secs(1);
-pub const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 const WORKERS: usize = 2;
 
 /// Told a checkout's info changed: its root, and the info (`None` when git
@@ -72,7 +70,6 @@ struct State {
     checkouts: HashMap<PathBuf, Entry>,
     /// How many checkouts watch each path.
     watches: HashMap<PathBuf, usize>,
-    global_excludes: Option<Option<PathBuf>>,
     stop: bool,
 }
 
@@ -144,10 +141,6 @@ impl Watcher {
             e.refs += 1;
             return e.info.clone();
         }
-        let global = st
-            .global_excludes
-            .get_or_insert_with(|| crate::global_excludes(&checkout.root))
-            .clone();
         let mut watched = vec![checkout.root.clone()];
         for d in [&checkout.git_dir, &checkout.common_dir] {
             if !d.starts_with(&checkout.root) && !watched.contains(d) {
@@ -166,7 +159,7 @@ impl Watcher {
             checkout.root.clone(),
             Entry {
                 checkout: checkout.clone(),
-                filter: Filter::new(checkout, global.as_deref()),
+                filter: Filter::new(checkout),
                 refs: 1,
                 watched,
                 due: Some(Instant::now()),
@@ -263,11 +256,6 @@ fn on_event(shared: &Shared, event: &notify::Event) {
             continue;
         }
         for p in &event.paths {
-            if e.filter.is_ignore_file(p) {
-                // `.gitignore` changed: what counts changed with it.
-                let global = crate::global_excludes(&e.checkout.root);
-                e.filter = Filter::new(&e.checkout, global.as_deref());
-            }
             if e.filter.matters(p) == Some(true) {
                 e.schedule(now);
                 any = true;
@@ -321,7 +309,7 @@ fn worker(shared: &Shared) {
         drop(st);
 
         shared.runs.fetch_add(1, Ordering::Relaxed);
-        let info = run(&checkout);
+        let status = checkout.status().ok();
         let took = now.elapsed();
 
         st = shared.lock();
@@ -330,6 +318,10 @@ fn worker(shared: &Shared) {
         };
         e.running = false;
         e.took = took;
+        if let Some(s) = &status {
+            e.filter.set_ignored(&s.ignored);
+        }
+        let info = status.map(|s| checkout.info_from(&s));
         if e.again {
             e.again = false;
             e.schedule(Instant::now());
@@ -342,33 +334,4 @@ fn worker(shared: &Shared) {
             st = shared.lock();
         }
     }
-}
-
-/// [`Checkout::info`], killed after [`RUN_TIMEOUT`].
-fn run(c: &Checkout) -> Option<GitInfo> {
-    let mut cmd = crate::status_command(&c.root);
-    cmd.stdout(Stdio::piped());
-    let mut child = cmd.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
-    // Read on another thread: a big status would fill the pipe and stall.
-    let reader = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        buf
-    });
-    let deadline = Instant::now() + RUN_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    let out = reader.join().ok()?;
-    status.filter(|s| s.success())?;
-    Some(c.info_from(&crate::parse_status(&out)))
 }

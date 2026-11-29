@@ -332,13 +332,12 @@ Key sequences (`a>b`) and `global:` bindings aren't supported.
 ## Development
 
 ```
-crates/proto/    message types shared by the backend and the web renderer (source of truth)
+crates/proto/    the daemon's wire types, shared with the web renderer (source of truth)
 crates/term/     terminal session: PTY, libghostty-vt emulator, frame builder, input encoders
 crates/agent/    which coding agent runs in a pane and what it is doing, from its title and screen
-crates/procinfo/ what the OS says about a process: name, arguments, directory, children
+crates/sys/      what asks the OS: paths, the daemon's socket or pipe and lock, processes
 crates/git/      git context for panes, by running git
-crates/files/    the user's files: workspaces, screens, parts, themes, and which may run commands
-crates/endpoint/ where the daemon and its clients meet: the socket or pipe, and the daemon's lock
+crates/files/    the user's files: config, workspaces, screens, parts, themes, and which may run commands
 crates/client/   how a program talks to the daemon, and starts it
 crates/daemon/   the daemon that owns the sessions and the layout (kibannd)
 crates/cli/      the kibann command line, and the diff viewer it opens in a pane
@@ -386,10 +385,10 @@ npx playwright install chromium webkit
 npm run test:e2e       # screenshots, pixel joins, input, frames in Chromium + WebKit at 1x/2x
 npm run bench          # paint-time budget (opt-in)
 npm run gen:proto      # regenerate app/src/proto/generated from crates/proto
-npm run gen:recordings # replay crates/term/recordings/*.cast into app/src/dev/recordings
+npm run gen:recordings # replay crates/vt-tools/recordings/*.cast into app/src/dev/recordings
 ```
 
-The harness renders fixtures (`palette`, `styles`, `boxdraw`, `unicode`, `cursor`, `tui`, `partial`, `stress`, …) through the real renderer, with a replay transport standing in for the backend, and logs every input event the page would send. With `?replay=vim` (or `man`, `sync`), it instead plays frames the real emulator built from recorded program output; see [`crates/term/recordings/README.md`](crates/term/recordings/README.md).
+The harness renders fixtures (`palette`, `styles`, `boxdraw`, `unicode`, `cursor`, `tui`, `partial`, `stress`, …) through the real renderer, with a replay transport standing in for the backend, and logs every input event the page would send. With `?replay=vim` (or `man`, `sync`), it instead plays frames the real emulator built from recorded program output; see [`crates/vt-tools/recordings/README.md`](crates/vt-tools/recordings/README.md).
 
 The screenshot baselines in `app/e2e/__screenshots__` were made on macOS. On other platforms, regenerate them with `npm run test:e2e:update`.
 
@@ -397,8 +396,8 @@ The screenshot baselines in `app/e2e/__screenshots__` were made on macOS. On oth
 
 ```sh
 cargo test             # needs Zig (.zig-version) on PATH to build libghostty-vt
-cargo run -p term --bin vt-record -- -o out.cast -- vim    # record a program (asciicast v2)
-cargo run -p term --bin vt-replay -- out.cast -o out.jsonl # frames a session would send
+cargo run -p vt-tools --bin vt-record -- -o out.cast -- vim    # record a program (asciicast v2)
+cargo run -p vt-tools --bin vt-replay -- out.cast -o out.jsonl # frames a session would send
 ```
 
 ### Releasing

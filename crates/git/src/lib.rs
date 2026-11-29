@@ -20,10 +20,14 @@ use std::process::{Command, Stdio};
 
 use proto::git::{GitInfo, GitOp};
 
+use filter::Filter;
+use status::{Status, parse_status};
+
 pub use diff::Limits;
-pub use filter::{Filter, global_excludes};
-pub use status::{Status, parse_status};
 pub use watch::Watcher;
+
+/// A `git status` run past this is killed.
+pub const RUN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A `git` command that leaves the repository alone and can't prompt.
 pub fn git(dir: &Path) -> Command {
@@ -130,12 +134,56 @@ impl Checkout {
 
     /// Run `git status` and put everything together.
     pub fn info(&self) -> io::Result<GitInfo> {
-        let out = output(status_command(&self.root))?
-            .ok_or_else(|| io::Error::other("git status failed"))?;
-        Ok(self.info_from(&parse_status(&out)))
+        Ok(self.info_from(&self.status()?))
     }
 
-    pub fn info_from(&self, s: &Status) -> GitInfo {
+    /// `git status`, killed after [`RUN_TIMEOUT`].
+    fn status(&self) -> io::Result<Status> {
+        let mut cmd = git(&self.root);
+        cmd.args([
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=normal",
+            // What's ignored, so the watcher can skip it: a whole ignored
+            // directory is one entry.
+            "--ignored=matching",
+        ]);
+        cmd.stdout(Stdio::piped());
+        let mut child = cmd.spawn()?;
+        let mut stdout = child.stdout.take().expect("piped");
+        // Read on another thread: a big status would fill the pipe and stall.
+        let reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = io::Read::read_to_end(&mut stdout, &mut buf);
+            buf
+        });
+        let deadline = std::time::Instant::now() + RUN_TIMEOUT;
+        let status = loop {
+            match child.try_wait()? {
+                Some(s) => break s,
+                None if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                None => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "git status took too long",
+                    ));
+                }
+            }
+        };
+        let out = reader.join().unwrap_or_default();
+        if !status.success() {
+            return Err(io::Error::other("git status failed"));
+        }
+        Ok(parse_status(&out))
+    }
+
+    fn info_from(&self, s: &Status) -> GitInfo {
         GitInfo {
             root: self.root.to_string_lossy().into_owned(),
             repo: self.repo_name(),
@@ -150,19 +198,6 @@ impl Checkout {
             operation: self.operation(),
         }
     }
-}
-
-/// `git status` in the form [`parse_status`] reads.
-pub fn status_command(root: &Path) -> Command {
-    let mut cmd = git(root);
-    cmd.args([
-        "status",
-        "--porcelain=v2",
-        "--branch",
-        "-z",
-        "--untracked-files=normal",
-    ]);
-    cmd
 }
 
 fn name_of(p: &Path) -> String {

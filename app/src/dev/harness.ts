@@ -1,5 +1,5 @@
 // Browser-only harness: renders a fixture through the real TerminalView with a
-// ReplayTransport standing in for the backend.
+// FakeSession standing in for the backend.
 //
 // Query params: fixture, w, h (CSS px of the terminal), font, dpr, bare=1
 // (no header or input log), platform=mac|other, plus fixture params (style, wide…).
@@ -7,9 +7,9 @@
 // (frames from the real emulator; see crates/term/recordings), with at=end|MS
 // to jump to a point and speed=N for real-time play.
 
-import { TerminalView, type PaintInfo } from "../terminal";
-import { RecordingTransport, parseFrames } from "../transport/recording";
-import { ReplayTransport } from "../transport/replay";
+import { TerminalView, type PaintInfo } from "../term/view";
+import { RecordingPlayer, parseFrames } from "./recording";
+import { FakeSession } from "./fake-session";
 import { FIXTURES, fixture as findFixture, type Params } from "./fixtures";
 
 const q = new URLSearchParams(location.search);
@@ -53,11 +53,11 @@ select.addEventListener("change", () => {
 document.getElementById("desc")!.textContent = replayLoader ? `recording: ${params.replay}` : fx.description;
 
 const transport = replayLoader
-  ? new RecordingTransport(parseFrames(await replayLoader()), {
+  ? new RecordingPlayer(parseFrames(await replayLoader()), {
       until: params.at === undefined ? undefined : params.at === "end" ? Infinity : Number(params.at),
       speed: params.speed ? Number(params.speed) : undefined,
     })
-  : new ReplayTransport({
+  : new FakeSession({
   interval: params.still === "1" ? undefined : fx.interval,
   build: (cols, rows, tick) => {
     const screen = fx.build(cols, rows, tick, params);

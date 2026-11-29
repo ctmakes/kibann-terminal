@@ -35,7 +35,6 @@ struct Queue {
     items: VecDeque<(Vec<u8>, Kind)>,
     frames: usize,
     closed: bool,
-    dropped: u64,
 }
 
 #[derive(Default)]
@@ -56,7 +55,6 @@ impl Outbox {
             return;
         }
         if q.frames >= MAX_FRAMES {
-            q.dropped += 1;
             return;
         }
         q.frames += 1;
@@ -115,11 +113,6 @@ impl Outbox {
         q.items.clear();
         self.cv.notify_all();
     }
-
-    /// Frames dropped because the client fell behind.
-    pub fn dropped(&self) -> u64 {
-        self.q.lock().unwrap().dropped
-    }
 }
 
 #[cfg(test)]
@@ -133,7 +126,6 @@ mod tests {
             o.push_frame(vec![i as u8]);
         }
         o.push(b"exit".to_vec());
-        assert_eq!(o.dropped(), 5);
         for i in 0..MAX_FRAMES {
             assert_eq!(o.pop(), Some(vec![i as u8]));
         }

@@ -4,6 +4,7 @@
 //! [`link`]; the theme, the config and the menu bar have their own modules;
 //! this file holds the list of commands and starts the app.
 
+mod ask;
 mod config;
 mod event;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -13,25 +14,28 @@ mod looks;
 mod menu;
 mod notify;
 mod open;
+mod platform;
+mod quit;
 mod screens;
 mod service;
+#[cfg(not(target_os = "macos"))]
+mod single;
 #[cfg(target_os = "macos")]
 mod titlebar;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod tray;
 mod update;
+mod window;
 
 use std::sync::Mutex;
 
-#[cfg(target_os = "macos")]
-use tauri::Emitter;
 use tauri::{AppHandle, Manager};
 
 use config::{Problems, reload_config, watch_config};
 use link::{Term, events};
 use looks::{Looks, show_theme};
 #[cfg(target_os = "macos")]
-use menu::{CHECK_UPDATES, QUIT_END_SESSIONS, QUIT_KEY, WHATS_NEW, menu_bar};
+use menu::menu_bar;
 
 /// Every command the page can invoke. `cargo test` writes their names to
 /// `app/src/proto/generated/tauri.ts`, so the page calls only commands that
@@ -51,7 +55,8 @@ macro_rules! commands {
 }
 
 commands![
-    app_exe,
+    ask::ask_pending,
+    ask::ask_answer,
     changelog,
     set_badge,
     notify,
@@ -132,28 +137,20 @@ fn log(message: String) {
 /// Cmd+click on a link. `target` is a URL or an absolute path; see
 /// [`open::plan`] for what is opened, revealed or ignored.
 #[tauri::command]
-fn open_link(app: AppHandle, target: String) -> Result<(), String> {
-    use tauri_plugin_opener::OpenerExt;
-    let opener = app.opener();
+fn open_link(target: String) -> Result<(), String> {
     let r = match open::plan(&target) {
-        open::Open::Url(u) => opener.open_url(u, None::<&str>),
-        open::Open::Path(p) => opener.open_path(p.to_string_lossy(), None::<&str>),
-        open::Open::Reveal(p) => opener.reveal_item_in_dir(p),
+        open::Open::Url(u) => platform::open_url(&u),
+        open::Open::Path(p) => platform::open_path(&p),
+        open::Open::Reveal(p) => platform::reveal(&p),
         open::Open::Ignore => Ok(()),
     };
     r.map_err(|e| e.to_string())
 }
 
-/// The last pane closed: with the menu-bar icon, close the window and
-/// keep running (showing it again opens a shell); without, quit.
+/// The last pane closed (see [`quit::close_or_quit`]).
 #[tauri::command]
 fn app_quit(app: AppHandle) {
-    #[cfg(target_os = "macos")]
-    if tray::enabled(&app) {
-        tray::hide_window(&app);
-        return;
-    }
-    app.exit(0);
+    quit::close_or_quit(&app);
 }
 
 /// What's New: the changelog this build was made with, and its version.
@@ -183,61 +180,29 @@ fn notify(app: AppHandle, pane: u32, title: String, body: String) {
     notify::show(&app, pane, title, body);
 }
 
-/// This executable, which also runs `kibann` commands (the diff viewer).
-#[tauri::command]
-fn app_exe() -> Option<String> {
-    std::env::current_exe()
-        .ok()
-        .map(|p| p.to_string_lossy().into_owned())
-}
-
 pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(menu_bar).on_menu_event(|app, event| {
-        let id = event.id().0.as_str();
-        if id.starts_with('{') {
-            let _ = app.emit(event::MENU_ACTION, id);
-        } else if id == QUIT_END_SESSIONS {
-            // Asks first when shells are open.
-            tray::quit(app);
-        } else if id == QUIT_KEY {
-            if tray::enabled(app) {
-                tray::hide_window(app);
-            } else {
-                app.exit(0);
-            }
-        } else if id.starts_with(tray::PREFIX) {
-            tray::on_menu(app, id);
-        } else if id == WHATS_NEW {
-            let _ = app.emit(event::WHATS_NEW, ());
-        } else if id == CHECK_UPDATES {
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move { update::check(&app, true).await });
-        }
-    });
+    let builder = builder.menu(menu_bar);
     // No app menu on Linux: the only menu is the tray icon's.
-    #[cfg(target_os = "linux")]
-    let builder = builder.on_menu_event(|app, event| {
-        let id = event.id().0.as_str();
-        if id.starts_with(tray::PREFIX) {
-            tray::on_menu(app, id);
-        }
-    });
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let builder = builder.on_menu_event(|app, event| menu::on_event(app, event.id().0.as_str()));
     // Opening the app again (from the launcher, with the window hidden in
-    // the tray) shows the running one. It must be the first plugin.
-    #[cfg(target_os = "linux")]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        tray::show_window(app);
-    }));
+    // the tray) shows the running one, and this copy ends here. macOS does
+    // that itself.
+    #[cfg(not(target_os = "macos"))]
+    let single = match single::take() {
+        single::Instance::Other => return,
+        single::Instance::First(l) => l,
+    };
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_notification::init());
     builder
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol(screens::SCHEME, |_ctx, request, responder| {
             std::thread::spawn(move || responder.respond(screens::respond(&request)));
         })
+        .manage(ask::Asks::default())
         .setup(|app| {
             let handle = app.handle();
             app.manage(Term::default());
@@ -272,17 +237,19 @@ pub fn run() {
                 name: String::new(),
                 theme: proto::theme::Theme::kibann_dark(),
             }));
-            app.manage(Mutex::new(proto::config::Settings::default()));
+            app.manage(Mutex::new(files::config::Settings::default()));
             app.manage(Problems::default());
             app.manage(screens::Screens::default());
             reload_config(handle);
             watch_config(handle.clone());
             notify::init(handle);
+            #[cfg(not(target_os = "macos"))]
+            single::listen(handle, single);
             update::start(handle);
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
                 let on = app
-                    .state::<Mutex<proto::config::Settings>>()
+                    .state::<Mutex<files::config::Settings>>()
                     .lock()
                     .unwrap()
                     .menu_bar_icon;
@@ -329,7 +296,7 @@ pub fn run() {
                 ..
             } = _event
             {
-                tray::show_window(_app);
+                window::show(_app);
             }
         });
 }

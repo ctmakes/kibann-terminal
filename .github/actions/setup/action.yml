@@ -1,0 +1,53 @@
+name: Set up the build
+description: >-
+  Zig (for libghostty-vt) at the version in .zig-version, Rust as
+  rust-toolchain.toml says, Tauri's Linux packages, the Cargo cache, and
+  optionally Node with the app's npm packages. CI and the release use it.
+
+inputs:
+  cache-key:
+    description: The Cargo cache's key (rust-cache adds the OS and the lockfile)
+    default: ""
+  rust-targets:
+    description: Rust targets to add, space separated
+    default: ""
+  linux-extra:
+    description: More apt packages on Linux, space separated
+    default: ""
+  node:
+    description: Install Node and run npm ci in app/
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - id: zig
+      shell: bash
+      run: echo "version=$(cat .zig-version)" >> "$GITHUB_OUTPUT"
+    - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+      with:
+        version: ${{ steps.zig.outputs.version }}
+    - shell: bash
+      run: |
+        rustup toolchain install
+        for t in ${{ inputs.rust-targets }}; do rustup target add "$t"; done
+    - name: Linux packages for Tauri
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+          libayatana-appindicator3-dev librsvg2-dev ${{ inputs.linux-extra }}
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        key: ${{ inputs.cache-key }}
+    - if: inputs.node == 'true'
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: 24
+        cache: npm
+        cache-dependency-path: app/package-lock.json
+    - if: inputs.node == 'true'
+      shell: bash
+      working-directory: app
+      run: npm ci

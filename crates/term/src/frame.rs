@@ -53,7 +53,7 @@ struct Meta {
     scrollbar: Scrollbar,
 }
 
-pub fn mouse_tracking(term: &Terminal<'_, '_>) -> MouseTracking {
+fn mouse_tracking(term: &Terminal<'_, '_>) -> MouseTracking {
     let on = |m| term.mode(m).unwrap_or(false);
     if on(Mode::ANY_MOUSE) {
         MouseTracking::Any

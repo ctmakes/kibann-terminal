@@ -11,8 +11,8 @@ pub mod keymap;
 pub mod links;
 pub mod pacer;
 pub mod process;
+pub mod pty;
 pub mod read;
-pub mod replay;
 pub mod selection;
 pub mod session;
 

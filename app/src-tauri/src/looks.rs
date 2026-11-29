@@ -15,7 +15,7 @@ use crate::link::Term;
 /// Which theme is in use, and why.
 pub(crate) struct Looks {
     /// From the config file.
-    pub(crate) choice: proto::theme::ThemeChoice,
+    pub(crate) choice: files::config::ThemeChoice,
     /// The system appearance.
     pub(crate) dark: bool,
     /// The appearance the window is held to (the theme's), or `None` when

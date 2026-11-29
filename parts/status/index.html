@@ -42,7 +42,7 @@
     const tab = s.tabs[tabIndex];
     const p = s.panes.find((x) => x.id === s.focused);
     $("tab").textContent = tab ? `${tabIndex + 1}/${s.tabs.length} · ${tab.panes.indexOf(s.focused) + 1}/${tab.panes.length}` : "";
-    $("title").textContent = p ? (p.agent ? `${p.agent} · ${p.title}` : p.title || "shell") : "";
+    $("title").textContent = p ? kibann.label(p) : "";
     $("git").innerHTML = p
       ? p.repo
         ? `<span>${esc(p.repo)}</span><span class="branch">${esc(p.branch ?? "")}</span>${p.changed ? `<span class="changed">●${p.changed}</span>` : ""}${p.ahead ? `<span class="muted">↑${p.ahead}</span>` : ""}${p.behind ? `<span class="muted">↓${p.behind}</span>` : ""}`

@@ -3,61 +3,17 @@
 //! sessions (them, the layout, agent status, git context); restarting it
 //! ends every shell. Programs talk to it with the `client` crate.
 //!
-//! The server core ([`server::Daemon`]) serves any byte stream. On Unix it
-//! listens on a socket ([`server::serve_socket`]); tests also run it in
-//! their own process over in-memory pipes ([`in_process`]).
+//! The server core ([`server::Daemon`]) serves any byte stream; it listens
+//! on a socket (a named pipe on Windows) with [`server::serve_socket`].
 
 pub mod installed;
-pub mod layout;
-pub mod outbox;
-pub mod pipe;
+mod layout;
+mod outbox;
 pub mod saved;
 pub mod server;
-pub mod status;
+mod status;
 
-use proto::paths;
-
-/// Run the daemon inside this process, over in-memory pipes (for tests).
-/// Its sessions end with the client.
-pub fn in_process(
-    on_event: impl FnMut(client::ClientEvent<'_>) + Send + 'static,
-) -> std::io::Result<client::Client> {
-    let daemon = server::Daemon::new("in-process");
-    if let Some(f) = layout_file(std::env::var_os("KIBANN_SOCKET").is_some()) {
-        daemon.save_layout_to(f, saved::SAVE_DELAY);
-    }
-    let (to_daemon, daemon_reads) = pipe::pipe();
-    let (daemon_writes, from_daemon) = pipe::pipe();
-    daemon.serve(daemon_reads, daemon_writes)?;
-    Ok(
-        client::Client::new(from_daemon, to_daemon, on_event)?.on_drop(move || {
-            let _ = &daemon;
-        }),
-    )
-}
-
-/// Close every descriptor but stdin, stdout and stderr. The daemon
-/// outlives whoever started it, so it mustn't keep their files open: on
-/// macOS a `fork` in another of the starter's threads can hand the child
-/// descriptors that weren't close-on-exec yet, like the pipe on which that
-/// thread's own `spawn` waits for its child's `exec` (which then never
-/// returns while the daemon lives).
-#[cfg(unix)]
-fn close_inherited() {
-    let Ok(dir) = std::fs::read_dir("/dev/fd") else {
-        return;
-    };
-    // Listed first, closed after: reading the directory uses a descriptor.
-    let fds: Vec<i32> = dir
-        .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
-        .filter(|fd| *fd > 2)
-        .collect();
-    for fd in fds {
-        // SAFETY: nothing in this process uses these yet; the one that was
-        // reading /dev/fd is already closed (EBADF, ignored).
-        unsafe { libc::close(fd) };
-    }
-}
+use sys::paths;
 
 /// Identifies the daemon's code: a fingerprint of the source it's built
 /// from (see `build.rs`). The app compares a running daemon's with its own,
@@ -142,8 +98,7 @@ pub fn layout_file(own_socket: bool) -> Option<std::path::PathBuf> {
 pub fn run_daemon(args: impl Iterator<Item = std::ffi::OsString>) -> i32 {
     use std::time::Duration;
 
-    #[cfg(unix)]
-    close_inherited();
+    sys::spawn::close_inherited();
 
     let mut socket = None;
     let mut idle = 10u64;

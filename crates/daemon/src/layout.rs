@@ -78,13 +78,6 @@ impl Model {
         &self.layout
     }
 
-    /// Start from a saved layout (tests; and the app's old saved layouts are
-    /// not carried over).
-    pub fn from_layout(layout: Layout) -> Self {
-        let next_tab = layout.tabs.iter().map(|t| t.id).max().unwrap_or(0);
-        Self { layout, next_tab }
-    }
-
     fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
         self.layout.tabs.iter_mut().find(|t| t.id == id)
     }

@@ -26,7 +26,7 @@ pub(crate) fn reload_config(app: &AppHandle) {
     let _ = app.emit(event::CONFIG_INFO, config_info(app.clone()));
     show_theme(app);
     let changed = {
-        let state = app.state::<Mutex<proto::config::Settings>>();
+        let state = app.state::<Mutex<files::config::Settings>>();
         let mut now = state.lock().unwrap();
         let changed = *now != settings;
         *now = settings.clone();
@@ -79,8 +79,7 @@ pub fn settings_set(key: String, values: Vec<String>) -> Result<(), String> {
 /// Open the config file in the text editor, or show it in the file
 /// manager (`reveal`); made first if it doesn't exist.
 #[tauri::command]
-pub fn config_open(app: AppHandle, reveal: bool) -> Result<(), String> {
-    use tauri_plugin_opener::OpenerExt;
+pub fn config_open(reveal: bool) -> Result<(), String> {
     let file = files::config::config_file().ok_or("no home directory")?;
     if !file.exists() {
         if let Some(dir) = file.parent() {
@@ -94,34 +93,11 @@ pub fn config_open(app: AppHandle, reveal: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     }
     if reveal {
-        return app
-            .opener()
-            .reveal_item_in_dir(&file)
-            .map_err(|e| e.to_string());
+        crate::platform::reveal(&file)
+    } else {
+        crate::platform::edit(&file)
     }
-    // The text editor, not whatever opens files without an extension.
-    #[cfg(target_os = "macos")]
-    return std::process::Command::new("/usr/bin/open")
-        .arg("-t")
-        .arg(&file)
-        .status()
-        .map_err(|e| e.to_string())
-        .and_then(|s| {
-            s.success()
-                .then_some(())
-                .ok_or_else(|| format!("open: {s}"))
-        });
-    // Windows asks which app opens a file without an extension.
-    #[cfg(windows)]
-    return std::process::Command::new("notepad.exe")
-        .arg(&file)
-        .spawn()
-        .map(drop)
-        .map_err(|e| e.to_string());
-    #[cfg(not(any(target_os = "macos", windows)))]
-    app.opener()
-        .open_path(file.to_string_lossy(), None::<&str>)
-        .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())
 }
 
 /// The installed monospaced fonts, or `None` where they can't be listed
@@ -136,8 +112,8 @@ pub async fn fonts_list() -> Option<Vec<String>> {
 
 #[tauri::command]
 pub fn settings_current(
-    settings: State<'_, Mutex<proto::config::Settings>>,
-) -> proto::config::Settings {
+    settings: State<'_, Mutex<files::config::Settings>>,
+) -> files::config::Settings {
     settings.lock().unwrap().clone()
 }
 

@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use proto::Resize;
-use term::session::is_foreign_terminal_var;
+use term::pty::is_foreign_terminal_var;
 use term::{Event, Session, Spawn};
 
 #[test]

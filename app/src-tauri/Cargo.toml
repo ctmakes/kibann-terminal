@@ -7,7 +7,6 @@ description = "Kibann Terminal: Tauri shell around the term session and the web 
 
 [lib]
 name = "kibann_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -15,27 +14,36 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = [] }
+# Without the defaults' `compression` (brotli for the page's few hundred KB)
+# and `dynamic-acl` (capabilities added at run time).
+tauri = { version = "2", default-features = false, features = ["wry", "common-controls-v6", "x11", "dbus"] }
 proto = { path = "../../crates/proto" }
+sys = { path = "../../crates/sys" }
 ts-rs = "12"
 daemon = { path = "../../crates/daemon" }
 client = { path = "../../crates/client" }
 files = { path = "../../crates/files" }
 cli = { path = "../../crates/cli" }
 term = { path = "../../crates/term" }
-tauri-plugin-opener = "2"
-tauri-plugin-dialog = "2"
-tauri-plugin-notification = "2"
-tauri-plugin-updater = "2"
+# Without `zip`: the release publishes the raw AppImage (and later a
+# Windows installer), not zipped bundles; macOS's .app.tar.gz needs no feature.
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "system-proxy"] }
 
 # The menu-bar / tray icon (tray.rs).
 [target.'cfg(target_os = "linux")'.dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
-# Opening the app again shows the running one (macOS does this itself).
-tauri-plugin-single-instance = "2"
+tauri = { version = "2", default-features = false, features = ["tray-icon"] }
+# The session bus: notifications, the file manager, the tray watcher
+# (platform/linux.rs). GTK links it already; this is the version tauri's has.
+gio = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+# Notifications (notify/mod.rs), until the Windows port has its own.
+tauri-plugin-notification = "2"
+# Opening links and files (platform/windows.rs).
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri = { version = "2", default-features = false, features = ["tray-icon"] }
 # The installed monospaced fonts (fonts.rs).
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFString", "CFCGTypes"] }
 # Double-clicking the title bar (titlebar.rs).
@@ -43,6 +51,6 @@ objc2 = "0.6"
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSEvent", "NSWindow", "NSResponder", "NSView", "NSButton", "NSControl", "NSGraphics"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSUserDefaults", "NSGeometry", "NSBundle", "NSError"] }
-# Notifications and their clicks (notify.rs).
+# Notifications and their clicks (notify/macos.rs).
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger"] }
 objc2-core-text = { version = "0.3", default-features = false, features = ["std", "CTFont", "CTFontManager", "CTFontTraits"] }

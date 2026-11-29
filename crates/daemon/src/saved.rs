@@ -6,12 +6,11 @@
 //! the shells one by one just before the daemon, doesn't save the layout
 //! shrinking to nothing.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-use proto::layout::{Layout, PaneId, Workspace};
+use proto::layout::Workspace;
 use serde::{Deserialize, Serialize};
 
 /// How long the layout must stay the same before it's written.
@@ -28,26 +27,8 @@ pub struct Saved {
     pub theme: Option<proto::theme::Theme>,
 }
 
-/// The file as 0.7 wrote it. Read once, by the first daemon after the
-/// update; remove in 0.9.
-#[derive(Deserialize)]
-struct Before {
-    layout: Layout,
-    dirs: BTreeMap<PaneId, String>,
-    #[serde(default)]
-    theme: Option<proto::theme::Theme>,
-}
-
-/// The saved file, in either shape.
 fn read(path: &Path) -> Option<Saved> {
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<Saved>(&text).ok().or_else(|| {
-        let b: Before = serde_json::from_str(&text).ok()?;
-        Some(Saved {
-            workspace: Workspace::of(&b.layout, |p| b.dirs.get(&p).cloned()),
-            theme: b.theme,
-        })
-    })
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
 /// Writes the newest layout offered, once it has been the same for
@@ -70,7 +51,7 @@ impl Saver {
         let (tx, rx) = mpsc::channel::<Msg>();
         let to = path.clone();
         let write_to = move |text: &str| {
-            if let Err(e) = write(&to, text) {
+            if let Err(e) = sys::fs::write_whole(&to, text) {
                 eprintln!("kibannd: saving the layout to {}: {e}", to.display());
             }
         };
@@ -133,16 +114,6 @@ impl Saver {
     }
 }
 
-/// Write through a temporary file, so a crash never leaves half a file.
-fn write(path: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
-}
-
 /// The saved layout, if there is a readable one with panes in it.
 pub fn load(path: &Path) -> Option<Saved> {
     read(path).filter(|s| s.workspace.panes() > 0)
@@ -156,7 +127,9 @@ pub fn load_theme(path: &Path) -> Option<proto::theme::Theme> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proto::layout::{Dir, Tab, Tree, WorkspaceTree};
+    use std::collections::BTreeMap;
+
+    use proto::layout::{Dir, Layout, Tab, Tree, WorkspaceTree};
 
     fn layout() -> Layout {
         let tree = Tree::Split {
@@ -185,6 +158,14 @@ mod tests {
         }
     }
 
+    fn eventually(ok: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !ok() {
+            assert!(std::time::Instant::now() < deadline, "not written in 5 s");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn written_after_the_delay_and_read_back() {
         let dir = std::env::temp_dir().join(format!("kibann-saved-{}", std::process::id()));
@@ -196,11 +177,10 @@ mod tests {
         // Changes in quick succession: only the last is written.
         s.offer(&empty);
         s.offer(&sample());
-        std::thread::sleep(Duration::from_millis(400));
-        assert_eq!(load(&path), Some(sample()));
+        eventually(|| load(&path) == Some(sample()));
         // An empty layout is saved, and reads as nothing to restore.
         s.offer(&empty);
-        std::thread::sleep(Duration::from_millis(400));
+        eventually(|| read(&path).is_some_and(|s| s.workspace.panes() == 0));
         assert_eq!(load(&path), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -230,20 +210,5 @@ mod tests {
         assert_eq!(*ratio, 0.3);
         assert!(matches!(&**a, WorkspaceTree::Leaf { cwd, run: None } if cwd == "/tmp"));
         assert!(matches!(&**b, WorkspaceTree::Leaf { cwd, run: None } if cwd.is_empty()));
-    }
-
-    #[test]
-    fn a_file_from_before_reads_as_a_workspace() {
-        let dir = std::env::temp_dir().join(format!("kibann-before-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("layout.json");
-        let before = serde_json::json!({
-            "layout": layout(),
-            "dirs": {"4": "/tmp"},
-        });
-        std::fs::write(&path, before.to_string()).unwrap();
-        assert_eq!(load(&path), Some(sample()));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

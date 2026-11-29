@@ -67,7 +67,7 @@ pub(crate) fn events(
     }
 }
 
-/// Frames go to their session's channel as the JSON the daemon sent, without
+/// Frames go to their pane's channel as the JSON the daemon sent, without
 /// being decoded here; layouts become `layout` events. `me`: this
 /// connection's number (see [`Term::live`]).
 pub(crate) fn on_event(
@@ -76,8 +76,8 @@ pub(crate) fn on_event(
     me: u64,
 ) -> impl FnMut(ClientEvent<'_>) + Send + 'static {
     move |event| match event {
-        ClientEvent::Frame { session, json } => {
-            if let Some(ch) = channels.lock().unwrap().get(&session) {
+        ClientEvent::Frame { pane, json } => {
+            if let Some(ch) = channels.lock().unwrap().get(&pane) {
                 let _ = ch.send(InvokeResponseBody::Json(json.to_owned()));
             }
         }
@@ -175,14 +175,14 @@ pub async fn term_attach(
     channel: Channel,
 ) -> Result<(), String> {
     state.channels.lock().unwrap().insert(id, channel);
-    state.send(ClientMsg::Attach { session: id })
+    state.send(ClientMsg::Attach { pane: id })
 }
 
 /// The pane left the layout: stop sending its frames.
 #[tauri::command]
 pub async fn term_release(state: State<'_, Term>, id: PaneId) -> Result<(), String> {
     state.channels.lock().unwrap().remove(&id);
-    state.send(ClientMsg::Detach { session: id })
+    state.send(ClientMsg::Detach { pane: id })
 }
 
 #[tauri::command]
@@ -191,22 +191,22 @@ pub async fn term_input(
     id: PaneId,
     event: InputEvent,
 ) -> Result<(), String> {
-    state.send(ClientMsg::Input { session: id, event })
+    state.send(ClientMsg::Input { pane: id, event })
 }
 
 #[tauri::command]
 pub async fn term_resize(state: State<'_, Term>, id: PaneId, size: Resize) -> Result<(), String> {
-    state.send(ClientMsg::Resize { session: id, size })
+    state.send(ClientMsg::Resize { pane: id, size })
 }
 
 #[tauri::command]
 pub async fn term_ack(state: State<'_, Term>, id: PaneId, seq: u64) -> Result<(), String> {
-    state.send(ClientMsg::Ack { session: id, seq })
+    state.send(ClientMsg::Ack { pane: id, seq })
 }
 
 #[tauri::command]
 pub async fn term_request_full(state: State<'_, Term>, id: PaneId) -> Result<(), String> {
-    state.send(ClientMsg::RequestFull { session: id })
+    state.send(ClientMsg::RequestFull { pane: id })
 }
 
 /// The layout now. It also arrives as the first `layout` event, and every
@@ -258,15 +258,13 @@ pub async fn layout_act(state: State<'_, Term>, action: Action) -> Result<Acted,
 
 /// Where a layout is opened from: `pane`'s directory, else home.
 pub(crate) fn opened_from(client: &Client, pane: Option<PaneId>) -> std::path::PathBuf {
-    let cwd = pane.and_then(|id| match client.request(|req| ClientMsg::Panes { req }) {
-        Ok(proto::wire::Reply::Panes { panes }) => {
-            panes.into_iter().find(|p| p.id == id).and_then(|p| p.cwd)
-        }
-        _ => None,
+    let cwd = pane.and_then(|id| {
+        let panes = client.panes().ok()?;
+        panes.into_iter().find(|p| p.id == id).and_then(|p| p.cwd)
     });
     cwd.map(std::path::PathBuf::from)
         .filter(|d| d.is_dir())
-        .or_else(proto::paths::home_dir)
+        .or_else(sys::paths::home_dir)
         .unwrap_or_else(|| std::path::PathBuf::from("/"))
 }
 
@@ -275,8 +273,8 @@ pub(crate) fn opened_from(client: &Client, pane: Option<PaneId>) -> std::path::P
 pub async fn workspaces_list(
     state: State<'_, Term>,
     pane: Option<PaneId>,
-) -> Result<Vec<files::workspaces::Listed>, String> {
-    Ok(files::workspaces::list(&opened_from(
+) -> Result<Vec<files::workspace::Listed>, String> {
+    Ok(files::workspace::list(&opened_from(
         &*state.client()?,
         pane,
     )))
@@ -292,43 +290,40 @@ pub async fn workspace_open(
     path: Option<String>,
     pane: Option<PaneId>,
 ) -> Result<bool, String> {
-    use files::workspaces;
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    use files::workspace;
     let here = opened_from(&*state.client()?, pane);
-    let f = workspaces::find(Some(path.as_deref().unwrap_or(&name)), &here)?;
-    let t = workspaces::parse(&f, &here).map_err(|p| {
+    let f = workspace::find(Some(path.as_deref().unwrap_or(&name)), &here)?;
+    let t = workspace::parse(&f, &here).map_err(|p| {
         p.0.iter()
             .map(|p| format!("line {}: {}", p.line, p.message))
             .collect::<Vec<_>>()
             .join("; ")
     })?;
-    if workspaces::needs_asking(&f, &t) {
+    if workspace::needs_asking(&f, &t) {
         let file = f
             .path
             .as_ref()
             .map_or_else(|| f.name.clone(), |p| p.display().to_string());
-        let list: Vec<String> = workspaces::commands(&t)
+        let list: Vec<String> = workspace::commands(&t)
             .into_iter()
             .map(|r| format!("• {}", r.run))
             .collect();
-        let yes = app
-            .dialog()
-            .message(format!(
+        let yes = crate::ask::ask_await(
+            &app,
+            crate::ask::AskKind::Warning,
+            format!("Open the workspace {}?", f.name),
+            format!(
                 "{file} runs these commands:\n\n{}\n\nOnly open workspaces from people you trust.",
                 list.join("\n")
-            ))
-            .title(format!("Open the workspace {}?", f.name))
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "Open and Run".into(),
-                "Cancel".into(),
-            ))
-            .blocking_show();
+            ),
+            ("Open and Run", Some("Cancel")),
+        )
+        .await;
         if !yes {
             return Ok(false);
         }
         if let Some(p) = &f.path {
-            workspaces::trust(p, &f.text).map_err(|e| e.to_string())?;
+            workspace::trust(p, &t).map_err(|e| e.to_string())?;
         }
     }
     state
@@ -346,30 +341,26 @@ pub async fn workspace_save(
     name: String,
     force: bool,
 ) -> Result<String, String> {
-    use files::workspaces;
-    if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\']) {
+    use files::workspace;
+    if !workspace::is_name(&name) {
         return Err(format!("{name:?} can't be a workspace's name"));
     }
-    let dir = proto::paths::workspaces_dir().ok_or("no home directory")?;
-    let target = dir.join(format!("{name}.toml"));
+    let target = workspace::user_file(&name).ok_or("no home directory")?;
+    let dir = target.parent().ok_or("no workspaces folder")?;
     if target.exists() && !force {
         return Err(format!("{} exists", target.display()));
     }
     let layout = state.client()?.layout().map_err(|e| e.to_string())?;
-    let panes = match state.client()?.request(|req| ClientMsg::Panes { req }) {
-        Ok(proto::wire::Reply::Panes { panes }) => panes,
-        Ok(other) => return Err(format!("unexpected reply: {other:?}")),
-        Err(e) => return Err(e.to_string()),
-    };
-    let text = workspaces::snapshot(
+    let panes = state.client()?.panes().map_err(|e| e.to_string())?;
+    let text = workspace::snapshot(
         &layout,
         &panes,
-        &workspaces::SaveSpec {
+        &workspace::SaveSpec {
             name: Some(&name),
             tab: None,
             relative_to: None,
         },
     )?;
-    workspaces::save(&target, &text).map_err(|e| e.to_string())?;
+    workspace::save(&target, &text, dir).map_err(|e| e.to_string())?;
     Ok(target.display().to_string())
 }

@@ -11,13 +11,12 @@ path = "src/main.rs"
 
 [dependencies]
 proto = { path = "../proto" }
+sys = { path = "../sys" }
 client = { path = "../client" }
 files = { path = "../files" }
 serde_json = "1"
 regex = "1"
 
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
 
 [dev-dependencies]
 daemon = { path = "../daemon" }

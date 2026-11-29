@@ -1,5 +1,5 @@
 //! Directories a session's shell reports. What the OS knows about its
-//! programs is the `procinfo` crate.
+//! programs is `sys::process`.
 
 use std::path::PathBuf;
 

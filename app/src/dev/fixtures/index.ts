@@ -1,4 +1,6 @@
-import { Flag, Underline, withUnderline, type CursorStyle } from "../../proto";
+import { Flag, Underline } from "../../proto/generated/constants";
+import { withUnderline } from "../../proto/decode";
+import type { CursorStyle } from "../../proto/generated/CursorStyle";
 import { Screen, style, DEFAULT_FG } from "../screen";
 import { BASE16, contrast, hsl, rng, xterm256 } from "./palette";
 

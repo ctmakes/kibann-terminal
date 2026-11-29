@@ -120,21 +120,22 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 /// Linux the app's colored icon, as panels are light or dark. A dot: an
 /// agent waits; a "!": an update is ready (red on Linux).
 fn icon(waiting: bool, update: bool) -> tauri::Result<Image<'static>> {
+    // Decoded at compile time: no PNG decoder in the app.
     #[cfg(target_os = "macos")]
-    let bytes: &[u8] = match (waiting, update) {
-        (false, false) => include_bytes!("../icons/tray.png"),
-        (true, false) => include_bytes!("../icons/tray-dot.png"),
-        (false, true) => include_bytes!("../icons/tray-update.png"),
-        (true, true) => include_bytes!("../icons/tray-dot-update.png"),
+    let image = match (waiting, update) {
+        (false, false) => tauri::include_image!("icons/tray.png"),
+        (true, false) => tauri::include_image!("icons/tray-dot.png"),
+        (false, true) => tauri::include_image!("icons/tray-update.png"),
+        (true, true) => tauri::include_image!("icons/tray-dot-update.png"),
     };
     #[cfg(not(target_os = "macos"))]
-    let bytes: &[u8] = match (waiting, update) {
-        (false, false) => include_bytes!("../icons/tray-color.png"),
-        (true, false) => include_bytes!("../icons/tray-color-dot.png"),
-        (false, true) => include_bytes!("../icons/tray-color-update.png"),
-        (true, true) => include_bytes!("../icons/tray-color-dot-update.png"),
+    let image = match (waiting, update) {
+        (false, false) => tauri::include_image!("icons/tray-color.png"),
+        (true, false) => tauri::include_image!("icons/tray-color-dot.png"),
+        (false, true) => tauri::include_image!("icons/tray-color-update.png"),
+        (true, true) => tauri::include_image!("icons/tray-color-dot-update.png"),
     };
-    Image::from_bytes(bytes)
+    Ok(image)
 }
 
 /// Make the icon (hidden when the config turns it off).
@@ -164,67 +165,11 @@ pub fn set_visible(app: &AppHandle, visible: bool) {
 /// on Linux, a tray shows it (or the window could never come back).
 pub fn enabled(app: &AppHandle) -> bool {
     let on = app
-        .state::<Mutex<proto::config::Settings>>()
+        .state::<Mutex<files::config::Settings>>()
         .lock()
         .unwrap()
         .menu_bar_icon;
-    on && has_tray()
-}
-
-#[cfg(target_os = "macos")]
-fn has_tray() -> bool {
-    true
-}
-
-/// Whether the desktop shows tray icons: something owns the
-/// StatusNotifierWatcher name on the session bus (KDE, GNOME with the
-/// AppIndicator extension, XFCE, Cinnamon, …). Asked each time, as the
-/// tray can come and go; unknown counts as no.
-#[cfg(target_os = "linux")]
-fn has_tray() -> bool {
-    const NAME: &str = "org.kde.StatusNotifierWatcher";
-    let run = |program: &str, args: &[&str]| {
-        std::process::Command::new(program)
-            .args(args)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-    };
-    let gdbus = run(
-        "gdbus",
-        &[
-            "call",
-            "--session",
-            "--dest",
-            "org.freedesktop.DBus",
-            "--object-path",
-            "/org/freedesktop/DBus",
-            "--method",
-            "org.freedesktop.DBus.NameHasOwner",
-            NAME,
-        ],
-    );
-    let reply = gdbus.or_else(|| {
-        run(
-            "dbus-send",
-            &[
-                "--session",
-                "--print-reply",
-                "--dest=org.freedesktop.DBus",
-                "/org/freedesktop/DBus",
-                "org.freedesktop.DBus.NameHasOwner",
-                &format!("string:{NAME}"),
-            ],
-        )
-    });
-    reply.is_some_and(|r| says_true(&r))
-}
-
-/// `(true,)` from gdbus, `boolean true` from dbus-send.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn says_true(reply: &str) -> bool {
-    reply.contains("true")
+    on && crate::platform::has_tray()
 }
 
 fn refresh(app: &AppHandle) {
@@ -270,136 +215,48 @@ pub fn set_update(app: &AppHandle, version: String) {
     refresh(app);
 }
 
-/// Bring the window back (from the icon, the Dock or a notification).
-pub fn show_window(app: &AppHandle) {
-    if cfg!(debug_assertions) {
-        eprintln!("kibann: window shown");
-    }
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
-    // An empty window (its last pane was closed) opens a shell.
-    let _ = app.emit(crate::event::WINDOW_SHOWN, ());
-}
-
-/// Close the window but keep running (Cmd+Q on macOS).
-#[cfg(target_os = "macos")]
-pub fn hide_window(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let r = w.hide();
-        if cfg!(debug_assertions) {
-            eprintln!(
-                "kibann: window hidden: {r:?}, visible now: {:?}",
-                w.is_visible()
-            );
-        }
-    }
-}
-
 /// A click in the icon's menu.
 pub fn on_menu(app: &AppHandle, id: &str) {
     match id {
-        SHOW => show_window(app),
+        SHOW => crate::window::show(app),
         NEW_TAB => {
-            show_window(app);
+            crate::window::show(app);
             let _ = app.emit(
                 crate::event::MENU_ACTION,
-                proto::command::Command::NewTab.id(),
+                files::command::Command::NewTab.id(),
             );
         }
         WAITING => {
-            show_window(app);
+            crate::window::show(app);
             let _ = app.emit(crate::event::SHOW_WAITING, ());
         }
         UPDATE => {
             if let Err(e) = crate::update::update_install(app.clone()) {
-                show_window(app);
+                crate::window::show(app);
                 let _ = app.emit(crate::event::NOTICE, format!("Couldn't update: {e}"));
             }
         }
         CHECK => {
             // The answer is a notice in the window.
-            show_window(app);
+            crate::window::show(app);
             let app = app.clone();
             tauri::async_runtime::spawn(async move { crate::update::check(&app, true).await });
         }
         WHATS_NEW => {
-            show_window(app);
+            crate::window::show(app);
             let _ = app.emit(crate::event::WHATS_NEW, ());
         }
         SETTINGS => {
-            show_window(app);
+            crate::window::show(app);
             let _ = app.emit(
                 crate::event::MENU_ACTION,
-                proto::command::Command::Settings.id(),
+                files::command::Command::Settings.id(),
             );
         }
-        QUIT => quit(app),
+        QUIT => crate::quit::ask_then_end(app),
         _ => {}
     }
 }
-
-/// Ask first when shells would end, then end everything (this menu's Quit,
-/// and the app menu's).
-pub fn quit(app: &AppHandle) {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    let open = app
-        .try_state::<crate::link::Term>()
-        .and_then(|t| t.client().ok()?.layout().ok())
-        .map_or(0, |l| l.panes().len());
-    if open == 0 {
-        crate::menu::quit_ending_sessions(app);
-        return;
-    }
-    show_window(app);
-    let handle = app.clone();
-    app.dialog()
-        .message(quit_text(open, restores(app)))
-        .title("Quit Kibann Terminal?")
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Quit".into(),
-            "Cancel".into(),
-        ))
-        .show(move |quit| {
-            if quit {
-                crate::menu::quit_ending_sessions(&handle);
-            }
-        });
-}
-
-/// Whether the next start reopens the tabs and splits (`restore-layout`).
-fn restores(app: &AppHandle) -> bool {
-    app.state::<Mutex<proto::config::Settings>>()
-        .lock()
-        .unwrap()
-        .restore_layout
-}
-
-fn quit_text(open: usize, restores: bool) -> String {
-    let what = if open == 1 {
-        "This ends the open terminal and everything running in it".to_owned()
-    } else {
-        format!("This ends the {open} open terminals and everything running in them")
-    };
-    let next = if restores {
-        "Next time, the tabs and splits reopen with fresh shells."
-    } else {
-        "Next time starts with a fresh shell."
-    };
-    format!(
-        "{what}, including Claude Code sessions.\n\n{next} To keep the shells running, {KEEP} instead."
-    )
-}
-
-/// How to leave and keep the shells.
-const KEEP: &str = if cfg!(target_os = "macos") {
-    "close the window or press ⌘Q"
-} else {
-    "close the window"
-};
 
 #[cfg(test)]
 mod tests {
@@ -412,13 +269,6 @@ mod tests {
                 Entry::Separator => "-",
             })
             .collect()
-    }
-
-    #[test]
-    fn reading_the_bus() {
-        assert!(super::says_true("(true,)\n"));
-        assert!(super::says_true("method return ...\n   boolean true\n"));
-        assert!(!super::says_true("(false,)\n"));
     }
 
     #[test]
@@ -453,23 +303,5 @@ mod tests {
             Entry::Item { id, .. } => id.starts_with(PREFIX),
             Entry::Separator => true,
         }));
-    }
-
-    #[test]
-    fn quitting_says_what_ends() {
-        assert_eq!(
-            quit_text(1, true),
-            "This ends the open terminal and everything running in it, including Claude Code \
-             sessions.\n\nNext time, the tabs and splits reopen with fresh shells. To keep the \
-             shells running, "
-                .to_owned()
-                + KEEP
-                + " instead."
-        );
-        assert!(
-            quit_text(3, false)
-                .starts_with("This ends the 3 open terminals and everything running in them,")
-        );
-        assert!(quit_text(3, false).contains("Next time starts with a fresh shell."));
     }
 }

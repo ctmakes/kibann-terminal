@@ -1,14 +1,14 @@
 // Screens (screens/NAME/screen.json) and parts in the workspace harness:
 // the built-in screens, switching, floating blocks, resizing, and what a
-// part may and may not do. The default screen is covered by
-// workspace.spec.ts, which runs on it unchanged.
+// part may and may not do. The default screen is covered by the specs in
+// workspace/, which run on it unchanged.
 
 import { expect, test, type Page } from "@playwright/test";
 
 async function open(page: Page, extra: Record<string, string> = {}): Promise<void> {
   const q = new URLSearchParams({ w: "1100", h: "640", platform: "mac", ...extra });
   await page.goto(`/src/dev/workspace.html?${q}`);
-  await page.waitForFunction(() => (window as any).__ws?.ready() === true);
+  await page.waitForFunction(() => window.__ws?.ready() === true);
   if (extra.screen) await page.waitForFunction((n) => document.querySelector(".workspace")?.getAttribute("data-screen") === n, extra.screen);
 }
 
@@ -17,7 +17,7 @@ const screen = (page: Page) => page.evaluate(() => (document.querySelector(".wor
 /** Three panes over two tabs, with agents in each state. */
 async function scene(page: Page): Promise<void> {
   await page.evaluate(async () => {
-    const w = (window as any).__ws;
+    const w = window.__ws;
     const tick = () => new Promise((r) => setTimeout(r, 50));
     w.ws.run({ kind: "split", dir: "row" });
     await tick();
@@ -38,7 +38,7 @@ async function scene(page: Page): Promise<void> {
   });
 }
 
-const focused = (page: Page) => page.evaluate(() => (window as any).__ws.ws.active.focused as number);
+const focused = (page: Page) => page.evaluate(() => window.__ws.ws.active!.focused);
 
 test.describe("screens", () => {
   test("the board shows every pane as a card, waiting agents first; a click shows the pane", async ({ page }) => {
@@ -54,36 +54,36 @@ test.describe("screens", () => {
     expect(await focused(page)).toBe(3);
     await board.locator(".card").first().click();
     await expect.poll(() => focused(page)).toBe(2);
-    expect(await page.evaluate(() => (window as any).__ws.ws.tabs.indexOf((window as any).__ws.ws.active))).toBe(0);
+    expect(await page.evaluate(() => window.__ws.ws.tabs.indexOf(window.__ws.ws.active!))).toBe(0);
     // The click handed the keyboard back to the terminal.
     await page.keyboard.type("z");
     await expect
-      .poll(() => page.evaluate(() => (window as any).__ws.inputs.filter((i: any) => i.n === 2 && i.e.text === "z").length))
+      .poll(() => page.evaluate(() => window.__ws.inputs.filter((i: any) => i.n === 2 && i.e.text === "z").length))
       .toBe(1);
   });
 
   test("the picker tries each screen as you move; Enter keeps it, Esc goes back", async ({ page }) => {
     await open(page);
     expect(await screen(page)).toBe("default");
-    await page.evaluate(() => (window as any).__ws.ws.run({ kind: "screens" }));
-    await expect(page.locator(".screen-picker-input")).toBeFocused();
-    const rows = page.locator(".screen-picker-row");
+    await page.evaluate(() => window.__ws.ws.run({ kind: "screens" }));
+    await expect(page.locator(".picker.screens .picker-input")).toBeFocused();
+    const rows = page.locator(".picker.screens .picker-row");
     await expect(rows).toHaveCount(5); // four built in, the tests' probe
     await page.keyboard.press("ArrowUp"); // from default to the one before it
     await expect.poll(() => screen(page)).toBe("board");
     await page.keyboard.press("Escape");
     await expect.poll(() => screen(page)).toBe("default");
-    await expect(page.locator(".screen-picker")).toBeHidden();
+    await expect(page.locator(".picker.screens")).toBeHidden();
 
-    await page.evaluate(() => (window as any).__ws.ws.run({ kind: "screens" }));
+    await page.evaluate(() => window.__ws.ws.run({ kind: "screens" }));
     await page.keyboard.type("split-flap");
     await expect(rows).toHaveCount(1);
     await expect.poll(() => screen(page)).toBe("departures");
     await page.keyboard.press("Enter");
-    await expect(page.locator(".screen-picker")).toBeHidden();
+    await expect(page.locator(".picker.screens")).toBeHidden();
     expect(await screen(page)).toBe("departures");
     // Kept: another screen tried and abandoned comes back to it.
-    await page.evaluate(() => (window as any).__ws.ws.run({ kind: "screens" }));
+    await page.evaluate(() => window.__ws.ws.run({ kind: "screens" }));
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Escape");
     await expect.poll(() => screen(page)).toBe("departures");
@@ -120,14 +120,14 @@ test.describe("screens", () => {
   test("focus shows only the focused pane; the agents slide in from the edge", async ({ page }) => {
     await open(page, { screen: "focus" });
     await scene(page);
-    await page.evaluate(() => (window as any).__ws.ws.show(1));
+    await page.evaluate(() => window.__ws.ws.show(1));
     await expect
-      .poll(() => page.evaluate(() => (window as any).__ws.state().panes.map((p: any) => p.id)))
+      .poll(() => page.evaluate(() => window.__ws.state().panes.map((p: any) => p.id)))
       .toEqual([1]);
     // Cmd+] moves to the other pane of the tab, which then fills the block.
     await page.keyboard.press("Meta+BracketRight");
     await expect
-      .poll(() => page.evaluate(() => (window as any).__ws.state().panes.map((p: any) => p.id)))
+      .poll(() => page.evaluate(() => window.__ws.state().panes.map((p: any) => p.id)))
       .toEqual([2]);
     const status = page.frameLocator('iframe[data-part="status"]');
     await expect(status.locator("#wait")).toContainText("1 waiting");
@@ -178,7 +178,7 @@ test.describe("screens", () => {
     expect(r.thumb).toBe("ok");
     expect(r.nope).toBe("denied: no action no.such");
     expect(r.store).toBe(41);
-    expect(await page.evaluate(() => (window as any).__ws.execs)).toEqual(["probe: git status"]);
+    expect(await page.evaluate(() => window.__ws.execs)).toEqual(["probe: git status"]);
     // Typing into a pane.
     await probe.locator("#type").click();
     await expect(probe.locator("#type")).toHaveText("ok");
@@ -198,12 +198,12 @@ test.describe("screens", () => {
     const r = JSON.parse((await probe.locator("#result").textContent())!);
     expect(r.git).toMatch(/denied/);
     expect(r.thumb).toMatch(/denied: thumbnails need the "read" permission/);
-    expect(await page.evaluate(() => (window as any).__ws.execs)).toEqual([]);
+    expect(await page.evaluate(() => window.__ws.execs)).toEqual([]);
     await probe.locator("#type").click();
     await expect(probe.locator("#type")).toHaveText(/denied: pane.type needs the "type" permission/);
     await probe.locator("#close").click();
     await expect(probe.locator("#close")).toHaveText(/denied: pane.close needs the "type" permission/);
-    expect(await page.evaluate(() => (window as any).__ws.ws.panes.size)).toBe(1);
+    expect(await page.evaluate(() => window.__ws.ws.panes.size)).toBe(1);
   });
 
   test("a part can't press shortcuts for the user", async ({ page }) => {
@@ -216,13 +216,13 @@ test.describe("screens", () => {
       parent.postMessage({ kibann: 1, t: "key", key: "t", code: "KeyT", alt: false, ctrl: false, meta: true, shift: false }, "*"),
     );
     await page.waitForTimeout(200);
-    expect(await page.evaluate(() => (window as any).__ws.ws.tabs.length)).toBe(1);
+    expect(await page.evaluate(() => window.__ws.ws.tabs.length)).toBe(1);
     // Pressed in the part, but ending a pane needs "type".
     await probe.locator("#field").click();
     await expect(probe.locator("#field")).toBeFocused();
     await page.keyboard.press("Meta+w");
     await page.waitForTimeout(200);
-    expect(await page.evaluate(() => (window as any).__ws.ws.panes.size)).toBe(1);
+    expect(await page.evaluate(() => window.__ws.ws.panes.size)).toBe(1);
   });
 
   test("a shortcut pressed in a part still works", async ({ page }) => {
@@ -231,6 +231,6 @@ test.describe("screens", () => {
     await probe.locator("#field").click();
     await expect(probe.locator("#field")).toBeFocused();
     await page.keyboard.press("Meta+t");
-    await expect.poll(() => page.evaluate(() => (window as any).__ws.ws.tabs.length)).toBe(2);
+    await expect.poll(() => page.evaluate(() => window.__ws.ws.tabs.length)).toBe(2);
   });
 });

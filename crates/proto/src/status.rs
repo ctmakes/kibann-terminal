@@ -46,7 +46,6 @@ pub struct PaneStatus {
     pub agent: String,
     pub state: AgentState,
     /// When `state` began, in ms since 1970 (the daemon's clock).
-    #[serde(default)]
     #[ts(type = "number")]
     pub since: u64,
 }

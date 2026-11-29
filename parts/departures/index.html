@@ -50,7 +50,6 @@
   const W = { time: 5, flight: 6, dest: 18, gate: 3, remark: 10 };
   const ALPHABET = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:.-/·";
   const REMARK = { working: "BOARDING", blocked: "SEE AGENT", done: "LANDED", idle: "ON TIME" };
-  const RANK = { blocked: 0, done: 1, working: 2, idle: 3 };
   const rowsEl = document.getElementById("rows");
   const rows = new Map(); // pane id -> row
 
@@ -129,7 +128,7 @@
 
   kibann.on("state", (s) => {
     const tabNo = new Map(s.tabs.map((t, i) => [t.id, i + 1]));
-    const order = [...s.panes].sort((a, b) => (RANK[a.state] ?? 4) - (RANK[b.state] ?? 4));
+    const order = [...s.panes].sort((a, b) => kibann.rank(a.state) - kibann.rank(b.state));
     const ids = new Set(order.map((p) => p.id));
     for (const [id, r] of rows) if (!ids.has(id)) { r.el.remove(); rows.delete(id); }
     order.forEach((p, i) => {

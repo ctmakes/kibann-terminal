@@ -5,12 +5,12 @@ members = [
     "crates/agent",
     "crates/term",
     "crates/git",
-    "crates/endpoint",
-    "crates/procinfo",
+    "crates/sys",
     "crates/client",
     "crates/daemon",
     "crates/files",
     "crates/cli",
+    "crates/vt-tools",
     "app/src-tauri",
 ]
 

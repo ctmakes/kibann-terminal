@@ -7,8 +7,9 @@ description = "The user's files: workspace files, screens and parts, and which o
 
 [dependencies]
 proto = { path = "../proto" }
+sys = { path = "../sys" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "1"
-sha2 = "0.10"
+# Reading only: workspace files are written by hand (workspace/write.rs).
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 ts-rs = "12"

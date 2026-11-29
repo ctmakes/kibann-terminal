@@ -6,7 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential pkg-config curl ca-certificates git rsync xz-utils file patchelf \
       libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-      librsvg2-dev libxdo-dev libssl-dev \
+      librsvg2-dev \
       xvfb openbox x11-utils xdotool wmctrl imagemagick dbus-x11 \
       fonts-dejavu fonts-jetbrains-mono fonts-noto-cjk fonts-noto-color-emoji fontconfig \
       zsh vim htop locales \

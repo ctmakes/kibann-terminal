@@ -76,7 +76,11 @@ fn ignored_files_and_idle_time_cost_nothing() {
     write(&r.join(".gitignore"), "target/\n");
     run(&r, &["add", "."]);
     run(&r, &["commit", "-qm", "ignore"]);
+    // A file in it, so the first run sees `target/` as ignored (git
+    // doesn't list an empty directory, and a path the watcher hasn't heard
+    // is ignored counts until a run says so).
     std::fs::create_dir(r.join("target")).unwrap();
+    write(&r.join("target/first.o"), "x");
     let (w, rx) = watcher();
     w.add(&Checkout::discover(&r).unwrap());
     until(&rx, "first run", |_| true);

@@ -1,9 +1,9 @@
 // After the run: the violations the `webkit-csp` project's pages reported
-// (vite.config.ts serves them the release CSP). Any fails the run: the
+// (dev/vite-plugins.ts serves them the release CSP). Any fails the run: the
 // release build would drop that style or script.
 
 import { existsSync, readFileSync } from "node:fs";
-import { CSP_REPORTS } from "../vite.config";
+import { CSP_REPORTS } from "../dev/vite-plugins";
 
 export default function teardown(): void {
   if (!existsSync(CSP_REPORTS)) return;

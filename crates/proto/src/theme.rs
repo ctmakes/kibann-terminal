@@ -113,7 +113,7 @@ impl Theme {
     pub fn parse(text: &str, base: Option<&Theme>) -> (Theme, Vec<String>) {
         let mut t = base.cloned().unwrap_or_else(Theme::kibann_dark);
         let mut errors = Vec::new();
-        for entry in crate::config::entries(text) {
+        for entry in entries(text) {
             let (n, key, value) = match entry {
                 Ok(e) => e,
                 Err(n) => {
@@ -236,69 +236,29 @@ fn luminance(c: u32) -> f64 {
     0.2126 * ch(c >> 16) + 0.7152 * ch(c >> 8) + 0.0722 * ch(c)
 }
 
-/// Which theme to use: one for both appearances, or one for each.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThemeChoice {
-    pub light: String,
-    pub dark: String,
-}
-
-impl Default for ThemeChoice {
-    fn default() -> Self {
-        Self {
-            light: DEFAULT_LIGHT.into(),
-            dark: DEFAULT_DARK.into(),
-        }
-    }
-}
-
-impl ThemeChoice {
-    /// The value of a `theme =` line: `NAME` or `light:NAME,dark:NAME` (in
-    /// either order; a side left out keeps the default).
-    pub fn parse(value: &str) -> Option<Self> {
-        let value = value.trim();
-        if value.is_empty() {
+/// The `key = value` lines of a config or theme file, in Ghostty's syntax,
+/// each with its line number (from 1). Blank lines and `#` comments are
+/// skipped. A value is trimmed, a comment after it (` # ...`) is dropped and
+/// so are quotes around it; a value that starts with `#` (a color) stays.
+/// `Err(n)`: line `n` is none of those. Every reader of these files goes
+/// through here, so they all agree on what a line says.
+pub fn entries(text: &str) -> impl Iterator<Item = Result<(usize, &str, &str), usize>> {
+    text.lines().enumerate().filter_map(|(i, line)| {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
             return None;
         }
-        let has_sides = value
-            .split(',')
-            .any(|p| p.trim_start().starts_with("light:") || p.trim_start().starts_with("dark:"));
-        if !has_sides {
-            return Some(Self {
-                light: value.into(),
-                dark: value.into(),
-            });
-        }
-        let mut c = Self::default();
-        for part in value.split(',') {
-            let part = part.trim();
-            if let Some(n) = part.strip_prefix("light:") {
-                c.light = n.trim().into();
-            } else {
-                c.dark = part.strip_prefix("dark:")?.trim().into();
-            }
-        }
-        Some(c)
-    }
-
-    /// The value for a `theme =` line.
-    pub fn to_value(&self) -> String {
-        if self.light == self.dark {
-            self.dark.clone()
-        } else {
-            format!("light:{},dark:{}", self.light, self.dark)
-        }
-    }
-
-    pub fn for_appearance(&self, dark: bool) -> &str {
-        if dark { &self.dark } else { &self.light }
-    }
-}
-
-/// `text` with its `theme` line set to `choice`, keeping every other line
-/// and comment; the line is added at the end if there is none.
-pub fn set_config_theme(text: &str, choice: &ThemeChoice) -> String {
-    crate::config::set_config_values(text, "theme", &[choice.to_value()])
+        let Some((k, v)) = line.split_once('=') else {
+            return Some(Err(i + 1));
+        };
+        let v = v.trim();
+        let v = v.split(" #").next().unwrap_or("").trim_end();
+        let v = v
+            .strip_prefix('"')
+            .and_then(|x| x.strip_suffix('"'))
+            .unwrap_or(v);
+        Some(Ok((i + 1, k.trim(), v)))
+    })
 }
 
 #[cfg(test)]
@@ -335,41 +295,5 @@ mod tests {
         assert!(!l.is_dark());
         assert_eq!(l.palette.len(), 16);
         assert_eq!(Theme::parse(KIBANN_LIGHT, None).1, Vec::<String>::new());
-    }
-
-    #[test]
-    fn theme_choices() {
-        let both = ThemeChoice::parse("Dracula").unwrap();
-        assert_eq!(
-            (both.light.as_str(), both.dark.as_str()),
-            ("Dracula", "Dracula")
-        );
-        assert_eq!(both.to_value(), "Dracula");
-        let c = ThemeChoice::parse(" dark:Nord , light:Solarized Light ").unwrap();
-        assert_eq!(c.for_appearance(true), "Nord");
-        assert_eq!(c.for_appearance(false), "Solarized Light");
-        assert_eq!(c.to_value(), "light:Solarized Light,dark:Nord");
-        let one = ThemeChoice::parse("dark:Nord").unwrap();
-        assert_eq!(one.light, DEFAULT_LIGHT);
-        assert!(ThemeChoice::parse("dark:Nord,blue:X").is_none());
-        assert!(ThemeChoice::parse("  ").is_none());
-    }
-
-    #[test]
-    fn config_lines() {
-        let text = "# mine\nfont-size = 13\ntheme = Nord\n# theme = old\ntheme = dark:Dracula\n";
-        let choice = ThemeChoice {
-            light: "A".into(),
-            dark: "B".into(),
-        };
-        assert_eq!(
-            set_config_theme(text, &choice),
-            "# mine\nfont-size = 13\ntheme = light:A,dark:B\n# theme = old\n"
-        );
-        assert_eq!(set_config_theme("", &choice), "theme = light:A,dark:B\n");
-        assert_eq!(
-            set_config_theme("x = 1", &choice),
-            "x = 1\ntheme = light:A,dark:B\n"
-        );
     }
 }

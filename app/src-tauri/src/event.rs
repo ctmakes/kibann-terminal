@@ -46,4 +46,6 @@ events! {
     SERVICE_LOST = "service-lost";
     /// A terminal service runs again (the panes reopened, a number).
     SERVICE_BACK = "service-back";
+    /// A question for the user (`Ask`); see `ask.rs`.
+    ASK = "ask";
 }

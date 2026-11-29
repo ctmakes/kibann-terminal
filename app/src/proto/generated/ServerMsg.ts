@@ -11,4 +11,4 @@ import type { Reply } from "./Reply";
  * tagged (`{"frame": {...}}`), because serde can't keep raw JSON inside an
  * internally tagged enum.
  */
-export type ServerMsg = { "reply": { req: number, reply: Reply, } } | { "frame": { session: number, frame: Frame, } } | { "layout": { layout: Layout, } } | { "status": { panes: { [key in number]: PaneStatus }, } } | { "git": { panes: { [key in number]: PaneDir }, } };
+export type ServerMsg = { "reply": { req: number, reply: Reply, } } | { "frame": { pane: number, frame: Frame, } } | { "layout": { layout: Layout, } } | { "status": { panes: { [key in number]: PaneStatus }, } } | { "git": { panes: { [key in number]: PaneDir }, } };

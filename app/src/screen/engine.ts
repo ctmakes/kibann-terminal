@@ -5,7 +5,13 @@
 //
 // Sizes a user drags are kept per screen and node id (localStorage).
 
-import type { Screen, ScreenContent, ScreenFloating, ScreenNode } from "../proto";
+import type { Screen } from "../proto/generated/Screen";
+import type { ScreenContent } from "../proto/generated/ScreenContent";
+import type { ScreenFloating } from "../proto/generated/ScreenFloating";
+import type { ScreenNode } from "../proto/generated/ScreenNode";
+import { drag } from "../ui/dom";
+import { load, save } from "../ui/store";
+import "../ui/ui.css";
 import "./screen.css";
 
 /** Where a block's content goes, and whether it can be seen. */
@@ -105,7 +111,7 @@ export class ScreenView {
       this.showStack(stack);
     } else {
       p.hidden = how === "toggle" ? !p.hidden : how === "hide";
-      p.el.style.display = p.hidden ? "none" : "";
+      p.el.hidden = p.hidden;
     }
     this.refreshShown(true);
     this.opts.onResize?.();
@@ -152,7 +158,7 @@ export class ScreenView {
       hover: false,
     };
     if (node.id) this.byId.set(node.id, p);
-    if (p.hidden) el.style.display = "none";
+    el.hidden = p.hidden;
     this.size(p, parentKind);
     if (node.type === "block" && node.content) {
       p.slot = { el: box as HTMLDivElement, content: node.content, shown: false };
@@ -197,12 +203,8 @@ export class ScreenView {
   }
 
   private saved(id: string): number | null {
-    try {
-      const v = Number(localStorage.getItem(this.key(id)));
-      return Number.isFinite(v) && v > 0 ? v : null;
-    } catch {
-      return null;
-    }
+    const v = Number(load(this.key(id)));
+    return Number.isFinite(v) && v > 0 ? v : null;
   }
 
   /** A grab area across `p`'s trailing edge that sets its size. */
@@ -211,8 +213,6 @@ export class ScreenView {
     h.className = `screen-handle ${dir}`;
     p.el.append(h);
     h.addEventListener("pointerdown", (e) => {
-      e.preventDefault();
-      h.setPointerCapture(e.pointerId);
       const start = dir === "row" ? e.clientX : e.clientY;
       const rect = p.el.getBoundingClientRect();
       const from = dir === "row" ? rect.width : rect.height;
@@ -223,26 +223,17 @@ export class ScreenView {
         p.el.style.flex = `0 0 ${px}px`;
         this.opts.onResize?.();
       };
-      const up = () => {
-        h.removeEventListener("pointermove", move);
-        h.removeEventListener("pointerup", up);
-        h.removeEventListener("pointercancel", up);
+      drag(h, e, move, () => {
         this.el.classList.remove("screen-dragging");
-        try {
-          localStorage.setItem(this.key(p.node!.id!), String(px));
-        } catch {
-          // Not kept; the size still applies until the screen changes.
-        }
-      };
-      h.addEventListener("pointermove", move);
-      h.addEventListener("pointerup", up);
-      h.addEventListener("pointercancel", up);
+        // If it can't be kept, the size still applies until the screen changes.
+        save(this.key(p.node!.id!), String(px));
+      });
     });
   }
 
   private showStack(stack: Placed): void {
     stack.children.forEach((c, i) => {
-      c.el.style.display = i === stack.active && !c.hidden ? "" : "none";
+      c.el.hidden = i !== stack.active || c.hidden;
     });
   }
 
@@ -319,7 +310,7 @@ export class ScreenView {
     const axis = f.edge === "left" || f.edge === "right" ? "X" : "Y";
     p.el.style.transform = away ? `translate${axis}(${sign * away}px)` : "";
     p.el.style.visibility = !open && f.peek === 0 ? "hidden" : "";
-    if (p.strip) p.strip.style.display = open ? "none" : "";
+    if (p.strip) p.strip.hidden = open;
     if (p.slot) {
       const shown = open || f.peek > 0;
       if (shown !== p.slot.shown) {

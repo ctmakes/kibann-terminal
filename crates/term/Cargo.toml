@@ -3,16 +3,13 @@ name = "term"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Terminal session: PTY, libghostty-vt emulator, frame builder. No Tauri dependency."
+description = "Terminal session: pty, libghostty-vt emulator, frame builder. No Tauri dependency."
 
 [dependencies]
-portable-pty = "0.9"
-crossbeam-channel = "0.5"
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 agent = { path = "../agent" }
 proto = { path = "../proto" }
-procinfo = { path = "../procinfo" }
+sys = { path = "../sys" }
 # libghostty-vt 1.0.1 support is on main but not yet on crates.io (0.2.2 targets
 # a pre-1.0 commit). Pinned by commit; move to the crates.io release once it ships.
 # Building it needs Zig 0.17 on PATH.
@@ -20,3 +17,7 @@ libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "cd4d49
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# ConPTY until the Windows port has its own (plans/windows.md).
+[target.'cfg(windows)'.dependencies]
+portable-pty = "0.9"

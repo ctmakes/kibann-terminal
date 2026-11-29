@@ -1,8 +1,14 @@
 // A simple screen model for fixtures and tests, plus the diff/RLE that turns
 // screens into protocol frames the same way the backend's frame builder will.
 
-import type { Cursor, Frame, MouseTracking, Row, Run, Scrollbar, Style } from "../proto";
-import { graphemes, graphemeWidth } from "../wcwidth";
+import type { Cursor } from "../proto/generated/Cursor";
+import type { Frame } from "../proto/generated/Frame";
+import type { MouseTracking } from "../proto/generated/MouseTracking";
+import type { Row } from "../proto/generated/Row";
+import type { Run } from "../proto/generated/Run";
+import type { Scrollbar } from "../proto/generated/Scrollbar";
+import type { Style } from "../proto/generated/Style";
+import { graphemes, graphemeWidth } from "../term/wcwidth";
 
 export interface Cell {
   text: string;
