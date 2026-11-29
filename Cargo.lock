@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agent"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "sys",
 ]
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "cli"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "client",
  "daemon",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "client"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "proto",
  "serde_json",
@@ -666,7 +666,7 @@ checksum = "914a755b7c2d4af2bdcff7ce1739e2db9a1b81a9b07123d8015786ae03c0980d"
 
 [[package]]
 name = "daemon"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "client",
  "git",
@@ -1033,7 +1033,7 @@ dependencies = [
 
 [[package]]
 name = "files"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "proto",
  "serde",
@@ -1380,7 +1380,7 @@ dependencies = [
 
 [[package]]
 name = "git"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "notify",
  "proto",
@@ -2072,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "kibann"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "block2",
  "cli",
@@ -3092,7 +3092,7 @@ dependencies = [
 
 [[package]]
 name = "proto"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3981,7 +3981,7 @@ dependencies = [
 
 [[package]]
 name = "sys"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -4405,7 +4405,7 @@ dependencies = [
 
 [[package]]
 name = "term"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "agent",
  "libc",
@@ -4897,7 +4897,7 @@ dependencies = [
 
 [[package]]
 name = "vt-tools"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "proto",
  "serde",

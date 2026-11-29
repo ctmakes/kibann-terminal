@@ -5,7 +5,7 @@ in-app update notice links to. Newest first. A version that's never
 released on its own can be marked `## [x.y.z] - Included in <version>`;
 its notes then go out with that version.
 
-## [0.9.0] - Unreleased
+## [0.9.0] - 2026-11-29
 
 - This update replaces the terminal service, which ends the shells in
   your tabs. When every shell is at its prompt and restore-layout is on,
