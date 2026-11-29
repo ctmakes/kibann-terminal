@@ -5,6 +5,21 @@ in-app update notice links to. Newest first. A version that's never
 released on its own can be marked `## [x.y.z] - Included in <version>`;
 its notes then go out with that version.
 
+## [0.9.0] - Unreleased
+
+- This update replaces the terminal service, which ends the shells in
+  your tabs. When every shell is at its prompt and restore-layout is on,
+  it happens on its own: the tabs and splits come back with fresh shells
+  in the same folders. When programs are still running, Kibann asks first.
+- Questions now appear in the window instead of a system dialog: quitting
+  with programs running, restarting the terminal service, opening a
+  workspace or screen that runs commands.
+- A program started in a pane no longer holds on to files the terminal
+  service had open.
+- Kibann uses its own code for notifications, opening links and files, and
+  the terminal's connection to each shell, in place of four libraries. On
+  Linux, opening Kibann again shows the window that's already open.
+
 ## [0.8.3] - 2026-11-23
 
 - Panes measure the terminal font, not its fallback, when the app starts
