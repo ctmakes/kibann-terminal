@@ -3,7 +3,10 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+use sys::endpoint::Listener;
 
 use super::Daemon;
 
@@ -22,7 +25,24 @@ const ACCEPT_WAIT: Duration = Duration::from_millis(50);
 /// has ended. Fails with `AddrInUse` if another daemon already serves this
 /// socket.
 pub fn serve_socket(daemon: &Arc<Daemon>, cfg: &SocketConfig) -> io::Result<()> {
-    let listener = sys::endpoint::Listener::bind(&cfg.socket)?;
+    let listener = Listener::bind(&cfg.socket)?;
+    serve(daemon, listener, cfg.idle_exit)
+}
+
+/// Listen on the socket now, and serve it as [`serve_socket`] does on a
+/// thread of its own: clients can connect once this returns.
+pub fn serve_in_background(
+    daemon: &Arc<Daemon>,
+    cfg: SocketConfig,
+) -> io::Result<JoinHandle<io::Result<()>>> {
+    let listener = Listener::bind(&cfg.socket)?;
+    let daemon = daemon.clone();
+    thread::Builder::new()
+        .name("daemon-listen".into())
+        .spawn(move || serve(&daemon, listener, cfg.idle_exit))
+}
+
+fn serve(daemon: &Arc<Daemon>, listener: Listener, idle_exit: Duration) -> io::Result<()> {
     let mut idle_since: Option<Instant> = None;
     let result = loop {
         if daemon.is_shut_down() {
@@ -35,7 +55,7 @@ pub fn serve_socket(daemon: &Arc<Daemon>, cfg: &SocketConfig) -> io::Result<()> 
         }
         if daemon.clients() == 0 && daemon.live_sessions() == 0 {
             let since = *idle_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= cfg.idle_exit {
+            if since.elapsed() >= idle_exit {
                 break Ok(());
             }
         } else {

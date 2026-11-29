@@ -4,12 +4,11 @@ use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::thread;
 
-use proto::Frame;
 use proto::layout::PaneId;
-use proto::wire::{ClientMsg, ErrorCode, Reply, ReqId, ServerMsg, write_msg};
+use proto::wire::{ClientMsg, ErrorCode, Reply, ReqId, ServerMsg};
 
 use super::{ConnId, Daemon, err};
-use crate::outbox::Outbox;
+use crate::outbox::{Encoded, Outbox};
 
 /// A client connected now.
 pub(super) struct Conn {
@@ -19,14 +18,6 @@ pub(super) struct Conn {
     pub(super) watching: bool,
     /// The pane its user is looking at (see [`ClientMsg::Looking`]).
     pub(super) looking: Option<PaneId>,
-}
-
-/// One message, framed, ready for an outbox.
-pub(super) fn encode(msg: &ServerMsg) -> Vec<u8> {
-    let mut buf = Vec::new();
-    // Writing to a Vec only fails for a message over the size cap.
-    let _ = write_msg(&mut buf, msg);
-    buf
 }
 
 impl Daemon {
@@ -140,7 +131,7 @@ impl Daemon {
     }
 
     pub(super) fn reply(out: &Outbox, req: ReqId, reply: Reply) {
-        out.push(encode(&ServerMsg::<Frame>::Reply { req, reply }));
+        out.push(Encoded::new(&ServerMsg::Reply { req, reply }));
     }
 
     /// The client went away: its sessions keep running, unattached.

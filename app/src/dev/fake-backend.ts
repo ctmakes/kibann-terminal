@@ -4,7 +4,7 @@
 // (an agent finishing out of sight is "done") are the daemon's and tested
 // there, so specs check what the window tells it instead (`lookingCalls`).
 
-import type { Acted } from "../proto/generated/Acted";
+import type { Acted } from "../host";
 import type { AgentState } from "../proto/generated/AgentState";
 import type { Layout } from "../proto/generated/Layout";
 import type { LayoutAction } from "../proto/generated/LayoutAction";

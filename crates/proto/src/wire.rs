@@ -157,24 +157,25 @@ pub enum ClientMsg {
     Shutdown,
 }
 
-impl ClientMsg {
-    /// The request id, for a message that gets a reply.
-    pub fn req(&self) -> Option<ReqId> {
+/// `$req` bound to the request id in `$msg`, for a message that gets a
+/// reply; `$none` for one that doesn't.
+macro_rules! with_req {
+    ($msg:expr, $req:ident => $some:expr, $none:expr) => {{
         use ClientMsg::*;
-        match self {
-            Hello { req, .. }
-            | Watch { req, .. }
-            | GetLayout { req }
-            | Act { req, .. }
-            | Panes { req }
-            | Read { req, .. }
-            | Type { req, .. }
-            | Status { req, .. }
-            | Report { req, .. }
-            | Diff { req, .. }
-            | Release { req, .. }
-            | SetTheme { req, .. }
-            | Restore { req } => Some(*req),
+        match $msg {
+            Hello { req: $req, .. }
+            | Watch { req: $req, .. }
+            | GetLayout { req: $req }
+            | Act { req: $req, .. }
+            | Panes { req: $req }
+            | Read { req: $req, .. }
+            | Type { req: $req, .. }
+            | Status { req: $req, .. }
+            | Report { req: $req, .. }
+            | Diff { req: $req, .. }
+            | Release { req: $req, .. }
+            | SetTheme { req: $req, .. }
+            | Restore { req: $req } => $some,
             Looking { .. }
             | Attach { .. }
             | Detach { .. }
@@ -182,8 +183,20 @@ impl ClientMsg {
             | Resize { .. }
             | Ack { .. }
             | RequestFull { .. }
-            | Shutdown => None,
+            | Shutdown => $none,
         }
+    }};
+}
+
+impl ClientMsg {
+    /// The request id, for a message that gets a reply.
+    pub fn req(&self) -> Option<ReqId> {
+        with_req!(self, req => Some(*req), None)
+    }
+
+    /// The request id to set, for a message that gets a reply.
+    pub fn req_mut(&mut self) -> Option<&mut ReqId> {
+        with_req!(self, req => Some(req), None)
     }
 }
 

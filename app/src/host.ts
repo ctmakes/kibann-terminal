@@ -5,15 +5,18 @@
 
 import type { PaneId } from "./chrome/layout";
 import type { Command } from "./proto/generated/Command";
-import type { Acted } from "./proto/generated/Acted";
 import type { ConfigInfo } from "./proto/generated/ConfigInfo";
 import type { LayoutAction } from "./proto/generated/LayoutAction";
+import type { Reply } from "./proto/generated/Reply";
 import type { ScreenEntry } from "./proto/generated/ScreenEntry";
 import type { ScreenNow } from "./proto/generated/ScreenNow";
 import type { ThemeEntry } from "./proto/generated/ThemeEntry";
 import type { UpdateStatus } from "./proto/generated/UpdateStatus";
 import type { WorkspaceEntry } from "./proto/generated/WorkspaceEntry";
 import type { Transport } from "./term/transport";
+
+/** The pane and tab a layout action made or acted on. */
+export type Acted = Omit<Extract<Reply, { t: "acted" }>, "t">;
 
 export interface Host {
   // ---- the daemon ----

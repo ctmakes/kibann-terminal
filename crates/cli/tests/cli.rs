@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use client::Client;
-use daemon::server::{Daemon, PaneEnv, SocketConfig, serve_socket};
+use daemon::server::{Daemon, PaneEnv, SocketConfig, serve_in_background};
 use proto::layout::Action;
 use serde_json::Value;
 
@@ -26,13 +26,7 @@ fn start(tag: &str) -> (PathBuf, Arc<Daemon>, JoinHandle<std::io::Result<()>>) {
         socket: socket.clone(),
         idle_exit: Duration::from_secs(60),
     };
-    let dd = d.clone();
-    let h = thread::spawn(move || serve_socket(&dd, &cfg));
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !socket.exists() {
-        assert!(Instant::now() < deadline, "daemon didn't start");
-        thread::sleep(Duration::from_millis(10));
-    }
+    let h = serve_in_background(&d, cfg).expect("the daemon listens");
     (socket, d, h)
 }
 

@@ -41,6 +41,15 @@ pub(crate) fn reload_config(app: &AppHandle) {
     }
 }
 
+/// Whether the tabs and splits come back when the service is replaced or
+/// the app starts again, as of the config file's last read.
+pub(crate) fn restores_layout(app: &AppHandle) -> bool {
+    app.state::<Mutex<files::config::Settings>>()
+        .lock()
+        .unwrap()
+        .restore_layout
+}
+
 /// The config file's lines that couldn't be used, as of its last read.
 #[derive(Default)]
 pub(crate) struct Problems(pub(crate) Mutex<Vec<String>>);

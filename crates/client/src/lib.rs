@@ -25,9 +25,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Something the daemon sent that isn't a reply.
 #[derive(Debug)]
-pub enum ClientEvent<'a> {
+pub enum ClientEvent {
     /// A frame for `pane`, as JSON (a [`proto::Frame`]).
-    Frame { pane: PaneId, json: &'a str },
+    Frame { pane: PaneId, json: String },
     /// The layout changed (after [`Client::watch`]).
     Layout(Layout),
     /// Every pane with an agent, whenever one changes (after
@@ -64,7 +64,7 @@ impl Client {
     fn new(
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,
-        mut on_event: impl FnMut(ClientEvent<'_>) + Send + 'static,
+        mut on_event: impl FnMut(ClientEvent) + Send + 'static,
     ) -> io::Result<Self> {
         let pending: Pending = Arc::default();
         {
@@ -87,7 +87,7 @@ impl Client {
                             }
                             ServerMsg::Frame { pane, frame } => on_event(ClientEvent::Frame {
                                 pane,
-                                json: frame.get(),
+                                json: Box::<str>::from(frame).into(),
                             }),
                             ServerMsg::Layout { layout } => on_event(ClientEvent::Layout(layout)),
                             ServerMsg::Status { panes } => on_event(ClientEvent::Status(panes)),
@@ -289,7 +289,7 @@ impl Client {
     /// A client over `conn` that hangs it up when dropped.
     fn over(
         conn: sys::endpoint::Conn,
-        on_event: impl FnMut(ClientEvent<'_>) + Send + 'static,
+        on_event: impl FnMut(ClientEvent) + Send + 'static,
     ) -> io::Result<Self> {
         let mut c = Client::new(conn.reader, conn.writer, on_event)?;
         c.hangup = Some(conn.hangup);
@@ -299,7 +299,7 @@ impl Client {
     /// Connect to a running daemon.
     pub fn connect(
         socket: &Path,
-        on_event: impl FnMut(ClientEvent<'_>) + Send + 'static,
+        on_event: impl FnMut(ClientEvent) + Send + 'static,
     ) -> io::Result<Self> {
         Self::over(sys::endpoint::connect(socket)?, on_event)
     }
@@ -312,7 +312,7 @@ impl Client {
     pub fn connect_or_start(
         socket: &Path,
         command: &[OsString],
-        on_event: impl FnMut(ClientEvent<'_>) + Send + 'static,
+        on_event: impl FnMut(ClientEvent) + Send + 'static,
     ) -> io::Result<Self> {
         if let Ok(c) = sys::endpoint::connect(socket) {
             return Self::over(c, on_event);

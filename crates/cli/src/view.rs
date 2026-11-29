@@ -361,7 +361,7 @@ mod term {
     /// events go to the callback.
     pub fn run(
         pane: PaneId,
-        connect: impl FnOnce(Box<dyn FnMut(ClientEvent<'_>) + Send>) -> io::Result<Client>,
+        connect: impl FnOnce(Box<dyn FnMut(ClientEvent) + Send>) -> io::Result<Client>,
     ) -> io::Result<()> {
         let (tx, rx) = mpsc::channel();
         let events = tx.clone();

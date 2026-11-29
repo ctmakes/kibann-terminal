@@ -26,14 +26,15 @@ mod titlebar;
 mod tray;
 mod update;
 mod window;
+mod workspaces;
 
 use std::sync::Mutex;
 
 use tauri::{AppHandle, Manager};
 
 use config::{Problems, reload_config, watch_config};
-use link::{Term, events};
-use looks::{Looks, show_theme};
+use link::Term;
+use looks::{Looks, send_theme, show_theme};
 #[cfg(target_os = "macos")]
 use menu::menu_bar;
 
@@ -75,17 +76,11 @@ commands![
     looks::theme_choose,
     link::term_attach,
     link::term_release,
-    link::term_input,
-    link::term_resize,
-    link::term_ack,
-    link::term_request_full,
-    link::layout_watch,
-    link::layout_restore,
-    link::layout_act,
-    link::layout_looking,
-    link::workspaces_list,
-    link::workspace_open,
-    link::workspace_save,
+    link::daemon_send,
+    link::daemon_request,
+    workspaces::workspaces_list,
+    workspaces::workspace_open,
+    workspaces::workspace_save,
     screens::screen_current,
     screens::screen_list,
     screens::screen_load,
@@ -206,20 +201,6 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle();
             app.manage(Term::default());
-            let term = app.state::<Term>();
-            match service::connect(events(handle)) {
-                Ok(service::Connected::Ready(c)) => term.set(c),
-                Ok(service::Connected::Older(c, busy)) => {
-                    term.set(c);
-                    service::offer_update_restart(handle, &busy);
-                }
-                Ok(service::Connected::Unusable(busy)) => service::offer_restart(handle, &busy),
-                Err(e) => {
-                    eprintln!("kibann: no terminal service: {e}");
-                    service::no_service(handle, &e);
-                }
-            }
-
             #[cfg(target_os = "macos")]
             if let Some(w) = app.get_webview_window("main") {
                 titlebar::install(&w);
@@ -240,8 +221,26 @@ pub fn run() {
             app.manage(Mutex::new(files::config::Settings::default()));
             app.manage(Problems::default());
             app.manage(screens::Screens::default());
+            // The config first: how to treat an older service depends on it.
             reload_config(handle);
             watch_config(handle.clone());
+            let term = app.state::<Term>();
+            let use_service = |c| {
+                send_theme(handle, &c);
+                term.set(c);
+            };
+            match service::connect(handle) {
+                Ok(service::Connected::Ready(c)) => use_service(c),
+                Ok(service::Connected::Older(c, busy)) => {
+                    use_service(c);
+                    service::offer_update_restart(handle, &busy);
+                }
+                Ok(service::Connected::Unusable(busy)) => service::offer_restart(handle, &busy),
+                Err(e) => {
+                    eprintln!("kibann: no terminal service: {e}");
+                    service::no_service(handle, &e);
+                }
+            }
             notify::init(handle);
             #[cfg(not(target_os = "macos"))]
             single::listen(handle, single);

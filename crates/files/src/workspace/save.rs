@@ -44,58 +44,93 @@ const NOT_SAVED: &[&str] = &[
     "cmd",
 ];
 
-/// One argument as a POSIX shell reads it.
-fn shell_word(a: &str) -> String {
-    if !a.is_empty()
-        && a.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c))
-    {
-        a.to_owned()
-    } else {
-        format!("'{}'", a.replace('\'', r"'\''"))
+/// How the shell a saved command is typed into quotes an argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quoting {
+    /// POSIX shells and fish.
+    Posix,
+    PowerShell,
+    Cmd,
+}
+
+impl Quoting {
+    /// For the shell `shell` (a pane's [`PaneInfo::shell`]).
+    fn of(shell: Option<&str>) -> Self {
+        match shell.map(sys::process::program_name).as_deref() {
+            Some("pwsh" | "powershell") => Quoting::PowerShell,
+            Some("cmd") => Quoting::Cmd,
+            _ => Quoting::Posix,
+        }
+    }
+
+    fn word(self, a: &str) -> String {
+        // Characters that mean nothing to the shell outside quotes.
+        let plain = match self {
+            Quoting::Posix => "-_./:=@%+,",
+            // `@` splats and `,` makes an array in PowerShell; `\` is
+            // only a path separator in both.
+            Quoting::PowerShell | Quoting::Cmd => r"-_./:=+\",
+        };
+        if !a.is_empty()
+            && a.chars()
+                .all(|c| c.is_ascii_alphanumeric() || plain.contains(c))
+        {
+            return a.to_owned();
+        }
+        match self {
+            Quoting::Posix => format!("'{}'", a.replace('\'', r"'\''")),
+            Quoting::PowerShell => format!("'{}'", a.replace('\'', "''")),
+            // How Windows programs split their command line.
+            Quoting::Cmd => format!("\"{}\"", a.replace('"', "\\\"")),
+        }
+    }
+
+    fn line(self, argv: &[String]) -> String {
+        argv.iter()
+            .map(|a| self.word(a))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
 /// `argv` as a POSIX shell command line.
 pub fn shell_line(argv: &[String]) -> String {
-    shell_words(argv)
+    Quoting::Posix.line(argv)
 }
 
-pub(super) fn shell_words(argv: &[String]) -> String {
-    argv.iter()
-        .map(|a| shell_word(a))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// The command line that starts again what runs in `p`, if anything.
-/// Programs by their name rather than their path; agents by their name
-/// alone (what they were asked last isn't worth asking again).
+/// The command line that starts again what runs in `p`, if anything,
+/// quoted for its shell. Programs by their name rather than their path;
+/// agents by their name alone (what they were asked last isn't worth
+/// asking again).
 pub fn saved_command(p: &PaneInfo) -> Option<String> {
     if let Some(agent) = &p.agent {
         return Some(agent.clone());
     }
     let argv = p.program.as_ref()?;
-    let name = Path::new(argv.first()?)
-        .file_name()?
-        .to_string_lossy()
-        .trim_start_matches('-')
-        .to_owned();
+    let file = argv
+        .first()?
+        .rsplit(['/', '\\'])
+        .next()?
+        .trim_start_matches('-');
+    let name = match file.len().checked_sub(4) {
+        Some(n) if file.is_char_boundary(n) && file[n..].eq_ignore_ascii_case(".exe") => &file[..n],
+        _ => file,
+    };
+    let compared = name.to_ascii_lowercase();
     // `kibann watch` is worth starting again; its other commands (the
     // diff viewer) aren't.
-    let watch =
-        matches!(name.as_str(), "kibann" | "kibannd") && argv.get(1).is_some_and(|a| a == "watch");
-    if watch {
-        let mut words = vec!["kibann".to_owned()];
-        words.extend(argv[1..].iter().cloned());
-        return Some(shell_words(&words));
-    }
-    if name.is_empty() || NOT_SAVED.contains(&name.as_str()) {
+    let watch = matches!(compared.as_str(), "kibann" | "kibannd")
+        && argv.get(1).is_some_and(|a| a == "watch");
+    let name = if watch {
+        "kibann"
+    } else if name.is_empty() || NOT_SAVED.contains(&compared.as_str()) {
         return None;
-    }
-    let mut words = vec![name];
+    } else {
+        name
+    };
+    let mut words = vec![name.to_owned()];
     words.extend(argv[1..].iter().cloned());
-    Some(shell_words(&words))
+    Some(Quoting::of(p.shell.as_deref()).line(&words))
 }
 
 /// Whether `name` can be a workspace the user keeps (a file's name in
@@ -178,6 +213,10 @@ mod tests {
     use super::*;
 
     fn info(program: Option<&[&str]>, agent: Option<&str>) -> PaneInfo {
+        in_shell(program, agent, None)
+    }
+
+    fn in_shell(program: Option<&[&str]>, agent: Option<&str>, shell: Option<&str>) -> PaneInfo {
         PaneInfo {
             id: 1,
             tab: 1,
@@ -187,7 +226,7 @@ mod tests {
             state: None,
             git: None,
             program: program.map(|p| p.iter().map(|s| (*s).to_owned()).collect()),
-            shell: None,
+            shell: shell.map(str::to_owned),
         }
     }
 
@@ -226,6 +265,36 @@ mod tests {
             ))
             .as_deref(),
             Some("claude")
+        );
+    }
+
+    #[test]
+    fn a_saved_command_is_quoted_for_its_shell() {
+        let argv: &[&str] = &[
+            r"C:\Tools\Node.EXE",
+            "run",
+            "dev server",
+            "it's",
+            r"C:\x",
+            "a,b",
+        ];
+        let saved = |shell| saved_command(&in_shell(Some(argv), None, Some(shell)));
+        assert_eq!(
+            saved(r"C:\Program Files\PowerShell\7\pwsh.exe").as_deref(),
+            Some(r"Node run 'dev server' 'it''s' C:\x 'a,b'")
+        );
+        assert_eq!(
+            saved("cmd.exe").as_deref(),
+            Some(r#"Node run "dev server" "it's" C:\x "a,b""#)
+        );
+        assert_eq!(
+            saved("/bin/zsh").as_deref(),
+            Some(r"Node run 'dev server' 'it'\''s' 'C:\x' a,b")
+        );
+        // A shell in a shell is still not worth saving.
+        assert_eq!(
+            saved_command(&in_shell(Some(&["PWSH.EXE"]), None, Some("pwsh"))),
+            None
         );
     }
 }

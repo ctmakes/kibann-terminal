@@ -4,30 +4,52 @@
 //! slow client, so frames beyond [`MAX_FRAMES`] are dropped: the client sees
 //! the gap in `seq` and asks for a full frame. A snapshot (the layout,
 //! agent status, git) replaces one of its kind still waiting, so a stalled
-//! client holds at most one of each. Other messages (replies) are always
-//! kept.
+//! client holds at most one of each. Replies are always kept. Which is
+//! which comes from the message itself ([`Encoded::new`]).
 
 use std::collections::VecDeque;
+use std::mem::Discriminant;
 use std::sync::{Condvar, Mutex};
+
+use proto::wire::{ServerMsg, write_msg};
 
 /// Frames queued at most. Ack-based pacing keeps two or so in flight per
 /// session, so this only fills when the client stops reading.
 pub const MAX_FRAMES: usize = 64;
 
-/// A message that says all there is to know of its kind: a newer one
-/// makes a waiting one useless.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Snapshot {
-    Layout,
-    Status,
-    Git,
-}
-
+/// What the queue may do with a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
+    /// May be dropped.
     Frame,
+    /// Must arrive.
     Kept,
-    Latest(Snapshot),
+    /// Says all there is to know of its kind (the layout, agent status,
+    /// git): a newer one makes a waiting one useless.
+    Latest(Discriminant<ServerMsg>),
+}
+
+/// A message framed for the wire, with what a queue may do with it.
+#[derive(Debug, Clone)]
+pub struct Encoded {
+    bytes: Vec<u8>,
+    kind: Kind,
+}
+
+impl Encoded {
+    pub fn new(msg: &ServerMsg) -> Self {
+        let kind = match msg {
+            ServerMsg::Frame { .. } => Kind::Frame,
+            ServerMsg::Reply { .. } => Kind::Kept,
+            ServerMsg::Layout { .. } | ServerMsg::Status { .. } | ServerMsg::Git { .. } => {
+                Kind::Latest(std::mem::discriminant(msg))
+            }
+        };
+        let mut bytes = Vec::new();
+        // Writing to a Vec only fails for a message over the size cap.
+        let _ = write_msg(&mut bytes, msg);
+        Self { bytes, kind }
+    }
 }
 
 #[derive(Default)]
@@ -48,45 +70,27 @@ impl Outbox {
         Self::default()
     }
 
-    /// Queue a frame, or drop it if too many are waiting.
-    pub fn push_frame(&self, bytes: Vec<u8>) {
-        let mut q = self.q.lock().unwrap();
-        if q.closed {
-            return;
-        }
-        if q.frames >= MAX_FRAMES {
-            return;
-        }
-        q.frames += 1;
-        q.items.push_back((bytes, Kind::Frame));
-        self.cv.notify_one();
-    }
-
-    /// Queue a message that must arrive.
-    pub fn push(&self, bytes: Vec<u8>) {
-        let mut q = self.q.lock().unwrap();
-        if q.closed {
-            return;
-        }
-        q.items.push_back((bytes, Kind::Kept));
-        self.cv.notify_one();
-    }
-
-    /// Queue a snapshot, in place of one of its kind still waiting (which
+    /// Queue a message: a frame is dropped if too many are waiting, and
+    /// a snapshot takes the place of one of its kind still waiting (which
     /// so arrives sooner, and newer).
-    pub fn push_latest(&self, kind: Snapshot, bytes: Vec<u8>) {
+    pub fn push(&self, msg: Encoded) {
         let mut q = self.q.lock().unwrap();
         if q.closed {
             return;
         }
-        let kind = Kind::Latest(kind);
-        match q.items.iter_mut().find(|(_, k)| *k == kind) {
-            Some(waiting) => waiting.0 = bytes,
-            None => {
-                q.items.push_back((bytes, kind));
-                self.cv.notify_one();
+        match msg.kind {
+            Kind::Frame if q.frames >= MAX_FRAMES => return,
+            Kind::Frame => q.frames += 1,
+            Kind::Latest(_) => {
+                if let Some(waiting) = q.items.iter_mut().find(|(_, k)| *k == msg.kind) {
+                    waiting.0 = msg.bytes;
+                    return;
+                }
             }
+            Kind::Kept => {}
         }
+        q.items.push_back((msg.bytes, msg.kind));
+        self.cv.notify_one();
     }
 
     /// The next message, waiting for one. `None` once closed.
@@ -117,21 +121,57 @@ impl Outbox {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use proto::wire::Reply;
+
     use super::*;
+
+    fn frame(n: u8) -> Encoded {
+        Encoded {
+            bytes: vec![n],
+            kind: Kind::Frame,
+        }
+    }
+
+    fn reply(req: u32) -> Encoded {
+        Encoded::new(&ServerMsg::Reply {
+            req,
+            reply: Reply::Ok,
+        })
+    }
+
+    fn status() -> Encoded {
+        Encoded::new(&ServerMsg::Status {
+            panes: BTreeMap::new(),
+        })
+    }
+
+    fn git() -> Encoded {
+        Encoded::new(&ServerMsg::Git {
+            panes: BTreeMap::new(),
+        })
+    }
+
+    /// `msg`, with its first byte changed so two of a kind differ.
+    fn marked(mut msg: Encoded, n: u8) -> Encoded {
+        msg.bytes[0] = n;
+        msg
+    }
 
     #[test]
     fn frames_drop_when_full_but_other_messages_stay() {
         let o = Outbox::new();
         for i in 0..MAX_FRAMES + 5 {
-            o.push_frame(vec![i as u8]);
+            o.push(frame(i as u8));
         }
-        o.push(b"exit".to_vec());
+        o.push(reply(1));
         for i in 0..MAX_FRAMES {
             assert_eq!(o.pop(), Some(vec![i as u8]));
         }
-        assert_eq!(o.pop(), Some(b"exit".to_vec()));
+        assert_eq!(o.pop(), Some(reply(1).bytes));
         // Room again.
-        o.push_frame(vec![1]);
+        o.push(frame(1));
         assert_eq!(o.pop(), Some(vec![1]));
         o.close();
         assert_eq!(o.pop(), None);
@@ -140,15 +180,15 @@ mod tests {
     #[test]
     fn a_snapshot_replaces_a_waiting_one_of_its_kind() {
         let o = Outbox::new();
-        o.push_latest(Snapshot::Layout, b"layout 1".to_vec());
-        o.push(b"reply".to_vec());
-        o.push_latest(Snapshot::Git, b"git 1".to_vec());
-        o.push_latest(Snapshot::Layout, b"layout 2".to_vec());
-        assert_eq!(o.pop(), Some(b"layout 2".to_vec()));
-        assert_eq!(o.pop(), Some(b"reply".to_vec()));
+        o.push(marked(status(), 1));
+        o.push(reply(1));
+        o.push(git());
+        o.push(marked(status(), 2));
+        assert_eq!(o.pop(), Some(marked(status(), 2).bytes));
+        assert_eq!(o.pop(), Some(reply(1).bytes));
         // Once sent, the next one queues again.
-        o.push_latest(Snapshot::Layout, b"layout 3".to_vec());
-        assert_eq!(o.pop(), Some(b"git 1".to_vec()));
-        assert_eq!(o.pop(), Some(b"layout 3".to_vec()));
+        o.push(marked(status(), 3));
+        assert_eq!(o.pop(), Some(git().bytes));
+        assert_eq!(o.pop(), Some(marked(status(), 3).bytes));
     }
 }

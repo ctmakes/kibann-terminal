@@ -1,6 +1,6 @@
 //! The link to the daemon: the one connection, which pane's channel each
-//! frame goes to, reconnecting when the service ends, and the commands that
-//! turn the page's requests into daemon requests.
+//! frame goes to, reconnecting when the service ends, and the commands
+//! that pass the page's messages on.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,10 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use client::{Client, ClientEvent};
-use proto::layout::{Action, Layout, PaneId, TabId};
-use proto::wire::ClientMsg;
-use proto::{InputEvent, Resize};
-use serde::Serialize;
+use proto::layout::{Action, PaneId};
+use proto::wire::{ClientMsg, Reply};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -56,9 +54,7 @@ impl Term {
 }
 
 /// The handler for each new connection's events (see [`on_event`]).
-pub(crate) fn events(
-    app: &AppHandle,
-) -> impl Fn() -> Box<dyn FnMut(ClientEvent<'_>) + Send> + use<> {
+pub(crate) fn events(app: &AppHandle) -> impl Fn() -> Box<dyn FnMut(ClientEvent) + Send> + use<> {
     let app = app.clone();
     move || {
         let term = app.state::<Term>();
@@ -74,11 +70,11 @@ pub(crate) fn on_event(
     app: AppHandle,
     channels: Channels,
     me: u64,
-) -> impl FnMut(ClientEvent<'_>) + Send + 'static {
+) -> impl FnMut(ClientEvent) + Send + 'static {
     move |event| match event {
         ClientEvent::Frame { pane, json } => {
             if let Some(ch) = channels.lock().unwrap().get(&pane) {
-                let _ = ch.send(InvokeResponseBody::Json(json.to_owned()));
+                let _ = ch.send(InvokeResponseBody::Json(json));
             }
         }
         ClientEvent::Layout(layout) => {
@@ -125,7 +121,7 @@ pub(crate) fn reconnect(app: AppHandle) {
         let mut wait = Duration::from_millis(200);
         loop {
             std::thread::sleep(wait);
-            let c = match service::connect(events(&app)) {
+            let c = match service::connect(&app) {
                 Ok(service::Connected::Ready(c) | service::Connected::Older(c, _)) => c,
                 Ok(service::Connected::Unusable(busy)) => {
                     service::offer_restart(&app, &busy);
@@ -138,7 +134,7 @@ pub(crate) fn reconnect(app: AppHandle) {
                 }
             };
             send_theme(&app, &c);
-            let restored = reopen(&c);
+            let restored = reopen(&app, &c);
             app.state::<Term>().set(c);
             let _ = app.emit(event::SERVICE_BACK, restored);
             return;
@@ -148,8 +144,8 @@ pub(crate) fn reconnect(app: AppHandle) {
 
 /// With no panes open, the saved tabs and splits (if restore-layout is on),
 /// else one new tab; then watch the layout. How many panes came back.
-pub(crate) fn reopen(c: &Client) -> u32 {
-    let restored = if files::config::read_settings().0.restore_layout {
+fn reopen(app: &AppHandle, c: &Client) -> u32 {
+    let restored = if crate::config::restores_layout(app) {
         c.restore().map_or(0, |(_, panes)| panes)
     } else {
         0
@@ -185,182 +181,39 @@ pub async fn term_release(state: State<'_, Term>, id: PaneId) -> Result<(), Stri
     state.send(ClientMsg::Detach { pane: id })
 }
 
+/// Send the daemon a message that gets no reply (input, sizes, acks,
+/// what the user looks at), as the page made it. Not async: in the order
+/// the page sent them.
 #[tauri::command]
-pub async fn term_input(
-    state: State<'_, Term>,
-    id: PaneId,
-    event: InputEvent,
-) -> Result<(), String> {
-    state.send(ClientMsg::Input { pane: id, event })
+pub fn daemon_send(state: State<'_, Term>, msg: ClientMsg) -> Result<(), String> {
+    if msg.req().is_some() {
+        return Err("a request goes by daemon_request".into());
+    }
+    state.send(msg)
 }
 
+/// Ask the daemon, with the request as the page made it (its `req` is
+/// set here); the reply, or its error as the error.
 #[tauri::command]
-pub async fn term_resize(state: State<'_, Term>, id: PaneId, size: Resize) -> Result<(), String> {
-    state.send(ClientMsg::Resize { pane: id, size })
-}
-
-#[tauri::command]
-pub async fn term_ack(state: State<'_, Term>, id: PaneId, seq: u64) -> Result<(), String> {
-    state.send(ClientMsg::Ack { pane: id, seq })
-}
-
-#[tauri::command]
-pub async fn term_request_full(state: State<'_, Term>, id: PaneId) -> Result<(), String> {
-    state.send(ClientMsg::RequestFull { pane: id })
-}
-
-/// The layout now. It also arrives as the first `layout` event, and every
-/// change after it.
-#[tauri::command]
-pub async fn layout_watch(state: State<'_, Term>) -> Result<Layout, String> {
-    state.client()?.watch().map_err(|e| e.to_string())
-}
-
-/// The pane the user is looking at in this window, or none (it doesn't
-/// have focus): agents finishing there aren't "done".
-#[tauri::command]
-pub fn layout_looking(
-    state: State<'_, Term>,
-    pane: Option<proto::layout::PaneId>,
-) -> Result<(), String> {
-    state.client()?.looking(pane).map_err(|e| e.to_string())
-}
-
-/// With no panes open: reopen the saved tabs and splits, with fresh shells.
-/// Returns how many panes came back (0: none).
-#[tauri::command]
-pub async fn layout_restore(state: State<'_, Term>) -> Result<u32, String> {
-    state
-        .client()?
-        .restore()
-        .map(|(_, panes)| panes)
-        .map_err(|e| e.to_string())
-}
-
-/// The pane and tab an action made or acted on.
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export)]
-pub(crate) struct Acted {
-    pub(crate) pane: Option<PaneId>,
-    pub(crate) tab: Option<TabId>,
-}
-
-/// Change the layout (a shortcut, a menu item, a click).
-#[tauri::command]
-pub async fn layout_act(state: State<'_, Term>, action: Action) -> Result<Acted, String> {
-    // Dev builds log every action, to see what a shortcut or click sent.
-    if cfg!(debug_assertions) {
+pub async fn daemon_request(state: State<'_, Term>, mut msg: ClientMsg) -> Result<Reply, String> {
+    if msg.req().is_none() {
+        return Err("not a request: send it with daemon_send".into());
+    }
+    // Dev builds log every layout action, to see what a shortcut or click
+    // sent.
+    if cfg!(debug_assertions)
+        && let ClientMsg::Act { action, .. } = &msg
+    {
         eprintln!("kibann: layout action {action:?}");
     }
-    let (pane, tab) = state.client()?.act(action).map_err(|e| e.to_string())?;
-    Ok(Acted { pane, tab })
-}
-
-/// Where a layout is opened from: `pane`'s directory, else home.
-pub(crate) fn opened_from(client: &Client, pane: Option<PaneId>) -> std::path::PathBuf {
-    let cwd = pane.and_then(|id| {
-        let panes = client.panes().ok()?;
-        panes.into_iter().find(|p| p.id == id).and_then(|p| p.cwd)
+    let reply = state.client()?.request(|req| {
+        if let Some(r) = msg.req_mut() {
+            *r = req;
+        }
+        msg
     });
-    cwd.map(std::path::PathBuf::from)
-        .filter(|d| d.is_dir())
-        .or_else(sys::paths::home_dir)
-        .unwrap_or_else(|| std::path::PathBuf::from("/"))
-}
-
-/// The workspaces for the focused pane's directory (View → Open Workspace…).
-#[tauri::command]
-pub async fn workspaces_list(
-    state: State<'_, Term>,
-    pane: Option<PaneId>,
-) -> Result<Vec<files::workspace::Listed>, String> {
-    Ok(files::workspace::list(&opened_from(
-        &*state.client()?,
-        pane,
-    )))
-}
-
-/// Open a workspace: a built-in one by `name`, a file by `path`. A file that
-/// runs commands from someone else asks first; false when the user says no.
-#[tauri::command]
-pub async fn workspace_open(
-    app: AppHandle,
-    state: State<'_, Term>,
-    name: String,
-    path: Option<String>,
-    pane: Option<PaneId>,
-) -> Result<bool, String> {
-    use files::workspace;
-    let here = opened_from(&*state.client()?, pane);
-    let f = workspace::find(Some(path.as_deref().unwrap_or(&name)), &here)?;
-    let t = workspace::parse(&f, &here).map_err(|p| {
-        p.0.iter()
-            .map(|p| format!("line {}: {}", p.line, p.message))
-            .collect::<Vec<_>>()
-            .join("; ")
-    })?;
-    if workspace::needs_asking(&f, &t) {
-        let file = f
-            .path
-            .as_ref()
-            .map_or_else(|| f.name.clone(), |p| p.display().to_string());
-        let list: Vec<String> = workspace::commands(&t)
-            .into_iter()
-            .map(|r| format!("• {}", r.run))
-            .collect();
-        let yes = crate::ask::ask_await(
-            &app,
-            crate::ask::AskKind::Warning,
-            format!("Open the workspace {}?", f.name),
-            format!(
-                "{file} runs these commands:\n\n{}\n\nOnly open workspaces from people you trust.",
-                list.join("\n")
-            ),
-            ("Open and Run", Some("Cancel")),
-        )
-        .await;
-        if !yes {
-            return Ok(false);
-        }
-        if let Some(p) = &f.path {
-            workspace::trust(p, &t).map_err(|e| e.to_string())?;
-        }
+    match reply.map_err(|e| e.to_string())? {
+        Reply::Error { message, .. } => Err(message),
+        r => Ok(r),
     }
-    state
-        .client()?
-        .act(Action::OpenWorkspace { workspace: t })
-        .map_err(|e| e.to_string())?;
-    Ok(true)
-}
-
-/// Save the window as the user's workspace `name` (View → Save Workspace…).
-/// Returns where; fails saying it "exists" unless `force`.
-#[tauri::command]
-pub async fn workspace_save(
-    state: State<'_, Term>,
-    name: String,
-    force: bool,
-) -> Result<String, String> {
-    use files::workspace;
-    if !workspace::is_name(&name) {
-        return Err(format!("{name:?} can't be a workspace's name"));
-    }
-    let target = workspace::user_file(&name).ok_or("no home directory")?;
-    let dir = target.parent().ok_or("no workspaces folder")?;
-    if target.exists() && !force {
-        return Err(format!("{} exists", target.display()));
-    }
-    let layout = state.client()?.layout().map_err(|e| e.to_string())?;
-    let panes = state.client()?.panes().map_err(|e| e.to_string())?;
-    let text = workspace::snapshot(
-        &layout,
-        &panes,
-        &workspace::SaveSpec {
-            name: Some(&name),
-            tab: None,
-            relative_to: None,
-        },
-    )?;
-    workspace::save(&target, &text, dir).map_err(|e| e.to_string())?;
-    Ok(target.display().to_string())
 }

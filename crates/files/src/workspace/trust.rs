@@ -30,7 +30,7 @@ pub fn commands(t: &Workspace) -> Vec<Runs> {
             let what = match run {
                 Run::Type { commands, .. } if commands.is_empty() => continue,
                 Run::Type { commands, .. } => commands.join("  or  "),
-                Run::Exec { argv } => shell_words(argv),
+                Run::Exec { argv } => shell_line(argv),
             };
             out.push(Runs {
                 cwd: cwd.clone(),

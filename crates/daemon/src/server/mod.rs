@@ -34,12 +34,12 @@ use proto::wire::{ErrorCode, Reply, ServerMsg};
 use term::Session;
 
 use crate::layout::Model;
-use crate::outbox::Snapshot;
+use crate::outbox::Encoded;
 use crate::status::Statuses;
 
-pub use listen::{SocketConfig, serve_socket};
+pub use listen::{SocketConfig, serve_in_background, serve_socket};
 
-use conn::{Conn, encode};
+use conn::Conn;
 use places::Place;
 
 type ConnId = u64;
@@ -99,10 +99,10 @@ impl State {
     /// Send the layout to every watcher but `skip`. Done under the lock, so
     /// changes reach each connection in order.
     fn broadcast(&mut self, skip: Option<ConnId>) {
-        let msg = encode(&ServerMsg::Layout {
+        let msg = ServerMsg::Layout {
             layout: self.model.layout().clone(),
-        });
-        self.send_watchers(Snapshot::Layout, &msg, skip);
+        };
+        self.send_watchers(&msg, skip);
         self.status_changed();
         self.offer_save();
     }
@@ -126,10 +126,11 @@ impl State {
     }
 
     /// Send to every connection watching the layout but `skip`.
-    fn send_watchers(&self, kind: Snapshot, msg: &[u8], skip: Option<ConnId>) {
+    fn send_watchers(&self, msg: &ServerMsg, skip: Option<ConnId>) {
+        let msg = Encoded::new(msg);
         for (&id, c) in &self.conns {
             if c.watching && Some(id) != skip {
-                c.out.push_latest(kind, msg.to_vec());
+                c.out.push(msg.clone());
             }
         }
     }
@@ -146,11 +147,7 @@ impl State {
             self.status.seen(p);
         }
         if let Some(panes) = self.status.changed() {
-            self.send_watchers(
-                Snapshot::Status,
-                &encode(&ServerMsg::Status { panes }),
-                None,
-            );
+            self.send_watchers(&ServerMsg::Status { panes }, None);
         }
     }
 

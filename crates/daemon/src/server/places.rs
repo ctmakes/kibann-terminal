@@ -12,9 +12,7 @@ use proto::status::AgentState;
 use proto::wire::ServerMsg;
 use term::Foreground;
 
-use super::conn::encode;
 use super::{Daemon, State};
-use crate::outbox::Snapshot;
 
 /// Where a pane is: its directory and the checkout that holds it.
 #[derive(Debug, Clone, Default)]
@@ -60,11 +58,7 @@ impl State {
     pub(super) fn git_changed(&mut self, git: &git::Watcher) {
         let now = self.git_map(git);
         if now != self.git_sent {
-            self.send_watchers(
-                Snapshot::Git,
-                &encode(&ServerMsg::Git { panes: now.clone() }),
-                None,
-            );
+            self.send_watchers(&ServerMsg::Git { panes: now.clone() }, None);
             self.git_sent = now;
             // A pane's directory changed.
             self.offer_save();

@@ -17,10 +17,11 @@
 
 use std::io;
 
-use client::{Client, ClientEvent, Fit, Hello};
+use client::{Client, Fit, Hello};
 use tauri::AppHandle;
 
 use crate::ask::{AskKind, ask};
+use crate::config::restores_layout;
 
 /// What [`connect`] found.
 pub enum Connected {
@@ -59,16 +60,14 @@ fn plan(fit: &Fit, dev: bool, idle: bool, restores: bool, replaced: bool) -> Ste
 }
 
 /// Connect to the service, starting it if needed, and replace it when
-/// [`plan`] says so. `on_event` makes the event handler for each
-/// connection. The service is this same executable run with `--daemon`.
-pub fn connect<F>(on_event: impl Fn() -> F) -> io::Result<Connected>
-where
-    F: FnMut(ClientEvent<'_>) + Send + 'static,
-{
+/// [`plan`] says so. The service is this same executable run with
+/// `--daemon`.
+pub fn connect(app: &AppHandle) -> io::Result<Connected> {
+    let on_event = crate::link::events(app);
     let dev = cfg!(debug_assertions);
     let socket = sys::paths::socket_path(dev);
     let command = vec![std::env::current_exe()?.into_os_string(), "--daemon".into()];
-    let restores = files::config::read_settings().0.restore_layout;
+    let restores = restores_layout(app);
     let mut replaced = false;
     loop {
         let client = Client::connect_or_start(&socket, &command, on_event())?;
@@ -119,8 +118,8 @@ fn what_ends(busy: &[String]) -> String {
     }
 }
 
-fn after_restart() -> &'static str {
-    if files::config::read_settings().0.restore_layout {
+fn after_restart(app: &AppHandle) -> &'static str {
+    if restores_layout(app) {
         "your tabs and splits come back with fresh shells"
     } else {
         "the tabs close (restore-layout is off)"
@@ -140,7 +139,7 @@ pub fn offer_update_restart(app: &AppHandle, busy: &[String]) {
              {}; {}. Until then the earlier behaviour stays. \
              Next time every shell is at its prompt, the restart happens on its own.",
             what_ends(busy),
-            after_restart()
+            after_restart(app)
         ),
         ("Restart Now", Some("Later")),
         |app, restart| {
@@ -163,7 +162,7 @@ pub fn offer_restart(app: &AppHandle, busy: &[String]) {
              your shells, and this version can't show them.\n\n\
              {}; {}. Quitting leaves them running.",
             what_ends(busy),
-            after_restart()
+            after_restart(app)
         ),
         ("Restart Service", Some("Quit")),
         |app, restart| {

@@ -8,10 +8,9 @@ use proto::status::{AgentState, PaneStatus};
 use proto::wire::{ClientMsg, ErrorCode, PROTOCOL_VERSION, PaneInfo, Reply, ServerMsg};
 use term::Session;
 
-use super::conn::encode;
 use super::panes::type_when_ready;
 use super::{ConnId, Daemon, err, no_pane};
-use crate::outbox::{Outbox, Snapshot};
+use crate::outbox::{Encoded, Outbox};
 
 impl Daemon {
     /// Act on `msg` from connection `conn`. Returns the reply to a request,
@@ -38,25 +37,16 @@ impl Daemon {
                 let layout = st.model.layout().clone();
                 // Also as the first event, so a client can take every
                 // layout from one ordered stream.
-                out.push_latest(
-                    Snapshot::Layout,
-                    encode(&ServerMsg::Layout {
-                        layout: layout.clone(),
-                    }),
-                );
+                out.push(Encoded::new(&ServerMsg::Layout {
+                    layout: layout.clone(),
+                }));
                 st.status_changed();
-                out.push_latest(
-                    Snapshot::Status,
-                    encode(&ServerMsg::Status {
-                        panes: st.status.map(),
-                    }),
-                );
-                out.push_latest(
-                    Snapshot::Git,
-                    encode(&ServerMsg::Git {
-                        panes: st.git_map(&self.git),
-                    }),
-                );
+                out.push(Encoded::new(&ServerMsg::Status {
+                    panes: st.status.map(),
+                }));
+                out.push(Encoded::new(&ServerMsg::Git {
+                    panes: st.git_map(&self.git),
+                }));
                 // Under the lock, so no newer layout goes out before it.
                 Self::reply(out, req, Reply::Layout { layout });
                 return None;
@@ -210,7 +200,7 @@ impl Daemon {
                 with(pane, &|s| {
                     let out = out.clone();
                     s.view(conn, move |frame| {
-                        out.push_frame(encode(&ServerMsg::Frame { pane, frame }));
+                        out.push(Encoded::new(&ServerMsg::Frame { pane, frame }));
                     });
                 });
                 return None;

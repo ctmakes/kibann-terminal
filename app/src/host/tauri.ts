@@ -6,10 +6,10 @@ import { Menu, MenuItem, PredefinedMenuItem } from "@tauri-apps/api/menu";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { PaneId } from "../chrome/layout";
 import type { Workspace } from "../chrome/workspace";
-import type { Host, ScreenApi, SettingsApi, ThemeApi, WorkspaceApi } from "../host";
+import type { Acted, Host, ScreenApi, SettingsApi, ThemeApi, WorkspaceApi } from "../host";
 import { decodeFrame } from "../proto/decode";
-import type { Acted } from "../proto/generated/Acted";
 import type { Ask } from "../proto/generated/Ask";
+import type { ClientMsg } from "../proto/generated/ClientMsg";
 import type { Command } from "../proto/generated/Command";
 import type { ConfigInfo } from "../proto/generated/ConfigInfo";
 import type { Frame } from "../proto/generated/Frame";
@@ -18,6 +18,7 @@ import type { Layout } from "../proto/generated/Layout";
 import type { LayoutAction } from "../proto/generated/LayoutAction";
 import type { PaneDir } from "../proto/generated/PaneDir";
 import type { PaneStatus } from "../proto/generated/PaneStatus";
+import type { Reply } from "../proto/generated/Reply";
 import type { Resize } from "../proto/generated/Resize";
 import type { ScreenEntry } from "../proto/generated/ScreenEntry";
 import type { ScreenNow } from "../proto/generated/ScreenNow";
@@ -29,6 +30,24 @@ import type { UpdateStatus } from "../proto/generated/UpdateStatus";
 import type { WorkspaceEntry } from "../proto/generated/WorkspaceEntry";
 import type { Transport } from "../term/transport";
 import { invoke, listen } from "./ipc";
+
+type Of<U, T> = Extract<U, { t: T }>;
+/** A daemon message that gets no reply. */
+type Message = Exclude<ClientMsg, { req: number }>;
+/** A daemon request, without its number (the app sets it). */
+type Request = ClientMsg extends infer M ? (M extends { req: number } ? Omit<M, "req"> : never) : never;
+
+/** Send the daemon `msg`, in order with the others. */
+function send(msg: Message): void {
+  void invoke("daemon_send", { msg }).catch(() => {});
+}
+
+/** Ask the daemon; the reply must be a `t` one. */
+async function request<T extends Reply["t"]>(msg: Request, t: T): Promise<Of<Reply, T>> {
+  const reply = await invoke<Reply>("daemon_request", { msg: { ...msg, req: 0 } });
+  if (reply.t !== t) throw new Error(`the daemon answered ${reply.t}, not ${t}`);
+  return reply as Of<Reply, T>;
+}
 
 export function inTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -73,19 +92,19 @@ export class TauriTransport implements Transport {
   }
 
   input(event: InputEvent): void {
-    void invoke("term_input", { id: this.id, event });
+    send({ t: "input", pane: this.id, event });
   }
 
   resize(size: Resize): void {
-    void invoke("term_resize", { id: this.id, size });
+    send({ t: "resize", pane: this.id, size });
   }
 
   ack(seq: number): void {
-    void invoke("term_ack", { id: this.id, seq });
+    send({ t: "ack", pane: this.id, seq });
   }
 
   requestFull(): void {
-    void invoke("term_request_full", { id: this.id });
+    send({ t: "request_full", pane: this.id });
   }
 
   /** The pane left the layout: stop routing its frames here. */
@@ -105,12 +124,13 @@ export class TauriHost implements Host {
   /** The diff viewer's split for each pane it was opened from. */
   private readonly diffs = new Map<PaneId, PaneId>();
 
-  act(action: LayoutAction): Promise<Acted> {
-    return invoke<Acted>("layout_act", { action });
+  async act(action: LayoutAction): Promise<Acted> {
+    const { pane, tab } = await request({ t: "act", action }, "acted");
+    return { pane, tab };
   }
 
   looking(pane: PaneId | null): void {
-    void invoke("layout_looking", { pane }).catch(() => {});
+    send({ t: "looking", pane });
   }
 
   transport(pane: PaneId): Transport {
@@ -235,8 +255,8 @@ export class TauriHost implements Host {
   }
 
   /** The layout now; it comes again as "layout" events whenever it changes. */
-  watchLayout(): Promise<Layout> {
-    return invoke<Layout>("layout_watch");
+  async watchLayout(): Promise<Layout> {
+    return (await request({ t: "watch" }, "layout")).layout;
   }
 
   /** KIBANN_LAYOUT: splits and tabs to start with ("right,down,tab"). */
@@ -245,8 +265,8 @@ export class TauriHost implements Host {
   }
 
   /** Reopen the saved tabs and splits, with fresh shells; how many panes. */
-  restoreLayout(): Promise<number> {
-    return invoke<number>("layout_restore");
+  async restoreLayout(): Promise<number> {
+    return (await request({ t: "restore" }, "restored")).panes;
   }
 
   /** Release builds have a stricter CSP than dev, the harness and the
