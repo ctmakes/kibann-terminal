@@ -57,7 +57,7 @@ fn cmd(c: &Client) -> PaneId {
         .expect("new tab");
     let pane = pane.unwrap();
     c.send(&ClientMsg::Resize {
-        session: pane,
+        pane,
         size: Resize {
             cols: 80,
             rows: 20,
@@ -84,9 +84,9 @@ fn screen(c: &Client, pane: PaneId) -> String {
     }
 }
 
-fn type_text(c: &Client, session: PaneId, text: &str) {
+fn type_text(c: &Client, pane: PaneId, text: &str) {
     c.send(&ClientMsg::Input {
-        session,
+        pane,
         event: InputEvent::Text { data: text.into() },
     })
     .unwrap();
@@ -107,7 +107,7 @@ fn a_shell_over_the_pipe() {
     // Only the output has the variable's value; the typed line has its name.
     type_text(&a, pane, "echo hi-%OS%\r");
     eventually("the echo", || screen(&a, pane).contains("hi-Windows_NT"));
-    // A second client sees the same session.
+    // A second client sees the same pane.
     let b = connect(&socket);
     type_text(&b, pane, "echo two-%OS%\r");
     eventually("the second echo", || {

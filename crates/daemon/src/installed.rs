@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 /// How long an answer is kept: a program installed meanwhile is noticed.
 const KEEP: Duration = Duration::from_secs(60);
 /// How long the login shell may take to answer.
+#[cfg(unix)]
 const SHELL_WAIT: Duration = Duration::from_secs(5);
 
 /// The program a command line runs: its first word, after any `NAME=value`.

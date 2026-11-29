@@ -63,6 +63,7 @@ impl Command {
     }
 
     /// The value the program gets for `key`, set here or inherited.
+    #[cfg(unix)]
     fn var(&self, key: &str) -> Option<OsString> {
         if let Some((_, v)) = self.env.iter().rev().find(|(k, _)| k == key) {
             return Some(v.clone());
